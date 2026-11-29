@@ -31,6 +31,7 @@ import {
   Building2,
   Gift,
   Calculator,
+  ChevronLeft,
 } from 'lucide-react';
 import { Product, CategoryItem, BrandItem, PriceChangeRecord } from '../types';
 import {
@@ -52,6 +53,7 @@ import {
 } from '../services/storageService';
 import { DistributorReceiptScannerModal } from './DistributorReceiptScannerModal';
 import { DistributorQuoteModal } from './DistributorQuoteModal';
+import { StockImportModal } from './StockImportModal';
 
 
 interface InventoryProps {
@@ -59,6 +61,7 @@ interface InventoryProps {
   categories?: CategoryItem[];
   brands?: BrandItem[];
   onNavigateToMasterData?: () => void;
+  onNavigateBack?: () => void;
 }
 
 export const Inventory: React.FC<InventoryProps> = ({
@@ -66,6 +69,7 @@ export const Inventory: React.FC<InventoryProps> = ({
   categories: categoriesProp,
   brands: brandsProp,
   onNavigateToMasterData,
+  onNavigateBack,
 }) => {
   const staffList = getStaff();
   const activeStaff = getActiveStaff();
@@ -104,6 +108,13 @@ export const Inventory: React.FC<InventoryProps> = ({
   // Sync Toast State
   const [syncSuccessToast, setSyncSuccessToast] = useState<string | null>(null);
   const [isReceiptScannerOpen, setIsReceiptScannerOpen] = useState(false);
+
+  // Dedicated Streamlined Stock Import Modal
+  const [isStockImportOpen, setIsStockImportOpen] = useState(false);
+  const [stockImportTargetProduct, setStockImportTargetProduct] = useState<Product | null>(null);
+
+  // In-App Product Delete Confirmation Modal State (replaces window.confirm)
+  const [productToDelete, setProductToDelete] = useState<Product | null>(null);
 
   // Full Add/Edit Product Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -299,79 +310,28 @@ export const Inventory: React.FC<InventoryProps> = ({
     setHistoryModalOpen(true);
   };
 
-  // Handler: Open Full Add Modal
-  const handleOpenAddModal = () => {
-    setEditingProduct(null);
-    setName('');
-    setSku(`SKU-${Math.floor(1000 + Math.random() * 9000)}`);
-    setCategory(managedCategories[0]?.name || 'Điện thoại');
-    setBrand(managedBrands[0]?.name || 'Khác');
-    setStock(10);
-    setPrice(2000000);
-    setCostPrice(1500000);
-
-    const now = new Date();
-    const tzOffset = now.getTimezoneOffset() * 60000;
-    setPriceUpdatedAt(new Date(now.getTime() - tzOffset).toISOString().slice(0, 16));
-    setPriceNote('Thiết lập giá ban đầu khi thêm vào kho');
-    setPriceUpdatedBy(activeStaff?.employeeName || 'Quản lý kho');
-
-    setIsWarrantyEligible(true);
-    setWarrantyMonths(12);
-    setActivationBonusAmount(50000);
-    setDescription('');
-
-    // Reset distributor & on-demand fields
-    setIsOrderOnDemand(false);
-    setFormDistributorName(DISTRIBUTOR_PRESETS[0]);
-    setFormDistributorDate(new Date().toISOString().slice(0, 10));
-    setFormDistributorBasePrice('');
-    setFormDistributorMinQty(5);
-    setFormDistributorGiftDesc('');
-    setFormDistributorGiftValue('');
-
-    setIsModalOpen(true);
+  // Handler: Open Quick Stock Import Modal (Optimized for Mobile & Desktop, No SKU burden)
+  const handleOpenAddModal = (targetProduct?: Product | null) => {
+    setStockImportTargetProduct(targetProduct || null);
+    setIsStockImportOpen(true);
   };
 
-  // Handler: Open Full Edit Modal
+  // Handler: Open Stock Import / Edit for existing product
   const handleOpenEditModal = (product: Product) => {
-    setEditingProduct(product);
-    setName(product.name);
-    setSku(product.sku);
-    setCategory(product.category || managedCategories[0]?.name || 'Khác');
-    setBrand(getProductBrand(product));
-    setStock(product.stock);
-    setPrice(product.price);
-    setCostPrice(product.costPrice !== undefined ? product.costPrice : Math.round(product.price * 0.78));
-
-    // Existing date or current
-    const dateSource = product.priceUpdatedAt ? new Date(product.priceUpdatedAt) : new Date();
-    const tzOffset = dateSource.getTimezoneOffset() * 60000;
-    setPriceUpdatedAt(new Date(dateSource.getTime() - tzOffset).toISOString().slice(0, 16));
-    setPriceNote(product.priceNote || '');
-    setPriceUpdatedBy(product.priceUpdatedBy || activeStaff?.employeeName || 'Quản lý kho');
-
-    setIsWarrantyEligible(product.isWarrantyEligible);
-    setWarrantyMonths(product.warrantyMonths || 12);
-    setActivationBonusAmount(product.activationBonusAmount || 0);
-    setDescription(product.description || '');
-
-    // Populate distributor & on-demand fields
-    setIsOrderOnDemand(Boolean(product.isOrderOnDemand));
-    setFormDistributorName(product.distributorName || DISTRIBUTOR_PRESETS[0]);
-    setFormDistributorDate(product.distributorQuoteDate || new Date().toISOString().slice(0, 10));
-    setFormDistributorBasePrice(product.distributorBasePrice !== undefined ? product.distributorBasePrice : '');
-    setFormDistributorMinQty(product.distributorMinQuantity || 5);
-    setFormDistributorGiftDesc(product.distributorGiftDesc || '');
-    setFormDistributorGiftValue(product.distributorGiftValue !== undefined ? product.distributorGiftValue : '');
-
-    setIsModalOpen(true);
+    setStockImportTargetProduct(product);
+    setIsStockImportOpen(true);
   };
 
-  const handleDeleteProduct = (id: string, productName: string) => {
-    if (window.confirm(`Bạn có chắc chắn muốn xóa sản phẩm "${productName}" khỏi kho hàng?`)) {
-      deleteProduct(id);
-    }
+  const handleDeleteProduct = (product: Product) => {
+    setProductToDelete(product);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!productToDelete) return;
+    deleteProduct(productToDelete.id);
+    setSyncSuccessToast(`Đã xóa vĩnh viễn sản phẩm "${productToDelete.name}" (${productToDelete.sku}) khỏi kho hàng!`);
+    setProductToDelete(null);
+    setTimeout(() => setSyncSuccessToast(null), 4000);
   };
 
   const handleSaveFullSubmit = (e: React.FormEvent) => {
@@ -474,6 +434,17 @@ export const Inventory: React.FC<InventoryProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {onNavigateBack && (
+            <button
+              type="button"
+              onClick={onNavigateBack}
+              className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs px-3.5 py-2.5 rounded-xl flex items-center justify-center space-x-1.5 transition-all shadow-xs active:scale-95 cursor-pointer"
+              title="Quay lại trang trước"
+            >
+              <ChevronLeft className="w-4 h-4 text-slate-600 stroke-[2.5]" />
+              <span>Quay lại</span>
+            </button>
+          )}
           <button
             onClick={() => exportProductPriceAuditAsCsv(filteredProducts)}
             className="bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold text-xs px-3.5 py-2.5 rounded-xl flex items-center justify-center space-x-1.5 transition-all shadow-xs"
@@ -505,11 +476,12 @@ export const Inventory: React.FC<InventoryProps> = ({
 
           <button
             type="button"
-            onClick={handleOpenAddModal}
-            className="bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center space-x-2 shadow-md shadow-blue-500/20 transition-all hover:scale-[1.01]"
+            onClick={() => handleOpenAddModal(null)}
+            className="bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-xs px-4 py-2.5 rounded-xl flex items-center justify-center space-x-2 shadow-md shadow-blue-500/25 active:scale-95 transition-all cursor-pointer"
+            title="Nhập hàng vào kho thật (Không cần SKU, thêm loại/hãng nhanh, hỗ trợ di động & máy tính)"
           >
-            <Plus className="w-4 h-4" />
-            <span>Thêm sản phẩm mới</span>
+            <Plus className="w-4 h-4 stroke-[3]" />
+            <span>+ Nhập hàng vào kho</span>
           </button>
         </div>
       </div>
@@ -882,7 +854,9 @@ export const Inventory: React.FC<InventoryProps> = ({
                 </th>
                 <th className="py-3.5 px-4 text-right">Giá vốn & Biên lãi</th>
                 <th className="py-3.5 px-4 text-center">Bảo hành / Thưởng</th>
-                <th className="py-3.5 px-4 text-center">Thao tác</th>
+                <th className="py-3.5 px-4 text-center sticky right-0 bg-slate-50 shadow-[-6px_0_12px_-4px_rgba(0,0,0,0.08)] z-10 min-w-[180px]">
+                  Thao tác
+                </th>
               </tr>
             </thead>
 
@@ -1136,8 +1110,8 @@ export const Inventory: React.FC<InventoryProps> = ({
                         </div>
                       </td>
 
-                      {/* Action Buttons */}
-                      <td className="py-3.5 px-4 text-center">
+                      {/* Action Buttons (Sticky Right - Never hidden or scrolled off screen) */}
+                      <td className="py-3.5 px-4 text-center sticky right-0 bg-white group-hover:bg-slate-50 transition-colors shadow-[-6px_0_12px_-4px_rgba(0,0,0,0.08)] z-10 min-w-[180px]">
                         <div className="flex items-center justify-center space-x-1.5">
                           {/* Distributor Quote & Net Cost Calculator */}
                           <button
@@ -1177,9 +1151,10 @@ export const Inventory: React.FC<InventoryProps> = ({
 
                           {/* Delete */}
                           <button
-                            onClick={() => handleDeleteProduct(product.id, product.name)}
-                            title="Xóa sản phẩm"
-                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-600 hover:text-rose-700 transition-colors"
+                            type="button"
+                            onClick={() => handleDeleteProduct(product)}
+                            title="Xóa sản phẩm này"
+                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 transition-all shadow-2xs active:scale-95 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1194,7 +1169,7 @@ export const Inventory: React.FC<InventoryProps> = ({
         </div>
 
         {/* MOBILE VIEW: VERTICAL PRODUCT CARDS (Visible on phone/tablet, hidden on lg+) */}
-        <div className="block lg:hidden divide-y divide-slate-100">
+        <div className="block lg:hidden divide-y divide-slate-100 pb-28">
           {filteredProducts.length === 0 ? (
             <div className="py-12 px-4 text-center text-slate-400">
               <Package className="w-8 h-8 mx-auto text-slate-300 mb-2" />
@@ -1222,11 +1197,21 @@ export const Inventory: React.FC<InventoryProps> = ({
                       <h4 className="font-black text-slate-900 text-sm leading-snug">
                         {product.name}
                       </h4>
-                      {product.isOrderOnDemand && (
-                        <span className="shrink-0 bg-purple-100 text-purple-800 border border-purple-200 px-2 py-0.5 rounded text-[10px] font-bold">
-                          Hàng đi hỏi
-                        </span>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {product.isOrderOnDemand && (
+                          <span className="shrink-0 bg-purple-100 text-purple-800 border border-purple-200 px-2 py-0.5 rounded text-[10px] font-bold">
+                            Hàng đi hỏi
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteProduct(product)}
+                          title="Xóa sản phẩm này"
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 active:scale-95 transition-all cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 flex-wrap mt-1">
                       <span className="font-mono text-[11px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
@@ -1319,11 +1304,20 @@ export const Inventory: React.FC<InventoryProps> = ({
                   <div className="pt-1 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setQuoteModalProduct(product)}
-                      className="min-h-[44px] flex-1 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center space-x-1.5 shadow-sm active:scale-95 transition-all"
+                      onClick={() => handleOpenAddModal(product)}
+                      className="min-h-[44px] flex-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center space-x-1.5 shadow-sm active:scale-95 transition-all"
                     >
-                      <Building2 className="w-4 h-4 text-amber-300" />
-                      <span>Báo giá NPP & Tính Net</span>
+                      <Plus className="w-4 h-4 stroke-[3]" />
+                      <span>+ Nhập kho</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setQuoteModalProduct(product)}
+                      className="min-h-[44px] flex-1 bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 font-extrabold text-xs px-3 py-2.5 rounded-xl flex items-center justify-center space-x-1.5 shadow-2xs active:scale-95 transition-all"
+                    >
+                      <Building2 className="w-4 h-4 text-purple-600" />
+                      <span>Báo giá NPP</span>
                     </button>
 
                     <div className="flex items-center gap-2">
@@ -1348,11 +1342,12 @@ export const Inventory: React.FC<InventoryProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => handleDeleteProduct(product.id, product.name)}
-                        title="Xóa sản phẩm"
-                        className="min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-rose-100 text-rose-600 font-bold text-xs flex items-center justify-center"
+                        onClick={() => handleDeleteProduct(product)}
+                        title="Xóa sản phẩm khỏi kho"
+                        className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-600 text-rose-600 hover:text-white border border-rose-200 font-extrabold text-xs flex items-center justify-center space-x-1 shrink-0 active:scale-95 cursor-pointer transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
+                        <span>Xóa</span>
                       </button>
                     </div>
                   </div>
@@ -2304,6 +2299,80 @@ export const Inventory: React.FC<InventoryProps> = ({
             setTimeout(() => setSyncSuccessToast(null), 4000);
           }}
         />
+      )}
+
+      {/* Streamlined Mobile & Desktop Stock Import Modal */}
+      <StockImportModal
+        isOpen={isStockImportOpen}
+        onClose={() => {
+          setIsStockImportOpen(false);
+          setStockImportTargetProduct(null);
+        }}
+        products={products}
+        categories={managedCategories}
+        brands={managedBrands}
+        initialProduct={stockImportTargetProduct}
+        onStockImported={(savedProd, count) => {
+          setSyncSuccessToast(`Đã nhập kho thành công: ${savedProd.name} (+${count} chiếc)!`);
+          setTimeout(() => setSyncSuccessToast(null), 4000);
+        }}
+      />
+
+      {/* In-App Delete Confirmation Modal (Guaranteed to work in iframe & mobile) */}
+      {productToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-xs p-4 animate-in fade-in duration-150">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 duration-150">
+            <div className="w-14 h-14 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto shadow-inner">
+              <Trash2 className="w-7 h-7 stroke-[2.5]" />
+            </div>
+
+            <div className="text-center space-y-2">
+              <h3 className="text-lg font-black text-slate-900 tracking-tight">
+                Xác nhận xóa sản phẩm khỏi kho?
+              </h3>
+              <p className="text-xs text-slate-500">
+                Bạn đang thực hiện thao tác xóa vĩnh viễn sản phẩm sau:
+              </p>
+              <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 text-left space-y-1">
+                <p className="font-black text-sm text-slate-900 line-clamp-2">
+                  {productToDelete.name}
+                </p>
+                <div className="flex items-center gap-2 flex-wrap text-xs text-slate-600 pt-1">
+                  <span className="font-mono bg-white px-2 py-0.5 rounded border border-slate-200 font-bold text-[11px]">
+                    {productToDelete.sku}
+                  </span>
+                  <span className="bg-blue-50 text-blue-800 font-bold px-2 py-0.5 rounded border border-blue-200 text-[11px]">
+                    {productToDelete.category}
+                  </span>
+                  <span className="text-slate-500">•</span>
+                  <span className="font-extrabold text-slate-800">
+                    Tồn kho: {productToDelete.stock} chiếc
+                  </span>
+                </div>
+              </div>
+              <p className="text-xs text-rose-600 font-bold bg-rose-50 p-2.5 rounded-xl border border-rose-200">
+                Lưu ý: Sản phẩm sẽ bị xóa khỏi danh mục kho và đồng bộ tức thì trên toàn bộ hệ thống.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => setProductToDelete(null)}
+                className="min-h-[46px] py-2.5 px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs active:scale-95 transition-all cursor-pointer"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="min-h-[46px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white font-extrabold text-xs shadow-md shadow-rose-600/30 active:scale-95 transition-all cursor-pointer"
+              >
+                Xác nhận xóa
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

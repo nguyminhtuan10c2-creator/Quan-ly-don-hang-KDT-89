@@ -32,8 +32,9 @@ import {
   CornerDownLeft,
   Building2,
   Truck,
+  ChevronLeft,
 } from 'lucide-react';
-import { Product, OrderItem, OrderStatus, Order, DepartureLocation } from '../types';
+import { Product, OrderItem, OrderStatus, Order, DepartureLocation, Staff } from '../types';
 import {
   saveOrder,
   getActiveStaff,
@@ -49,6 +50,7 @@ import {
   removeVietnameseTones,
   getDepartureLocations,
   getActiveDepartureLocation,
+  subscribeToStorage,
 } from '../services/storageService';
 import { resolveCoordinatesFromAddress } from '../services/geocodingService';
 import { VietnamAddressMapPicker } from './VietnamAddressMapPicker';
@@ -69,8 +71,8 @@ export const OrderForm: React.FC<OrderFormProps> = ({
   editingOrder,
   onCancelEdit,
 }) => {
-  const activeStaff = getActiveStaff();
-  const staffList = getStaff();
+  const [activeStaff, setActiveStaffState] = useState<Staff>(() => getActiveStaff());
+  const [staffList, setStaffListState] = useState<Staff[]>(() => getStaff());
 
   // Local products state to react to quick added products
   const [localProducts, setLocalProducts] = useState<Product[]>(products && products.length ? products : getProducts());
@@ -86,6 +88,21 @@ export const OrderForm: React.FC<OrderFormProps> = ({
   // Employee Creator Info
   const [employeeId, setEmployeeId] = useState(editingOrder ? editingOrder.employeeId : activeStaff.employeeId);
   const [employeeName, setEmployeeName] = useState(editingOrder ? editingOrder.employeeName : activeStaff.employeeName);
+
+  useEffect(() => {
+    const syncStaffState = () => {
+      const nextActive = getActiveStaff();
+      setActiveStaffState(nextActive);
+      setStaffListState(getStaff());
+      setDepartureLocations(getDepartureLocations());
+      if (!editingOrder) {
+        setEmployeeId(nextActive.employeeId);
+        setEmployeeName(nextActive.employeeName);
+      }
+    };
+    const unsub = subscribeToStorage(syncStaffState);
+    return unsub;
+  }, [editingOrder]);
 
   // Departure Locations (Vị trí đầu - Kho xuất phát)
   const [departureLocations, setDepartureLocations] = useState<DepartureLocation[]>(getDepartureLocations());
@@ -703,6 +720,15 @@ export const OrderForm: React.FC<OrderFormProps> = ({
         </div>
 
         <div className="flex items-center space-x-2">
+          <button
+            type="button"
+            onClick={editingOrder && onCancelEdit ? onCancelEdit : onNavigateToOrders}
+            className="flex items-center space-x-1.5 text-xs font-bold text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-300 px-3.5 py-2 rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer"
+            title="Quay lại danh sách đơn"
+          >
+            <ChevronLeft className="w-4 h-4 text-slate-600 stroke-[2.5]" />
+            <span>Quay lại</span>
+          </button>
           {editingOrder && onCancelEdit && (
             <button
               type="button"

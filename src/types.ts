@@ -167,6 +167,55 @@ export interface PaymentLog {
   method: 'cash' | 'bank_transfer' | 'card' | 'momo_vnpay';
   note?: string; // Ghi chú thu tiền
   receivedBy: string; // Người thu tiền (Kế toán / Nhân viên)
+  bankTransactionCode?: string; // Mã giao dịch ngân hàng (VD: FT26315...)
+  bankTransferNotice?: string; // Nội dung tin nhắn SMS / biến động số dư làm chứng
+  bankProofImages?: string[]; // Ảnh chụp màn hình ủy nhiệm chi / biên lai chuyển khoản (đã nén nhẹ ~50KB)
+}
+
+export interface CustomerPaymentAllocation {
+  orderId: string;
+  orderCode: string;
+  allocatedAmount: number;
+  remainingAfter: number;
+}
+
+export interface CustomerPaymentRecord {
+  id: string;
+  receiptCode: string; // Mã phiếu thu (PT-KH-001)
+  customerName: string;
+  customerPhone: string;
+  customerAddress?: string;
+  date: string; // ISO String
+  amount: number; // Số tiền khách chuyển / trả (VNĐ)
+  paymentMethod: 'cash' | 'bank_transfer' | 'card' | 'momo_vnpay';
+  receivedBy: string; // Người thu tiền
+  note?: string; // Ghi chú (VD: Khách chuyển khoản BIDV đợt 1)
+  bankTransactionCode?: string; // Mã giao dịch ngân hàng
+  bankTransferNotice?: string; // Nội dung tin nhắn SMS / biến động số dư làm chứng
+  bankProofImages?: string[]; // Ảnh chụp màn hình ủy nhiệm chi / biên lai (đã nén siêu nhẹ ~50KB)
+  settledOrdersCount?: number;
+  allocations?: CustomerPaymentAllocation[];
+  excessAmount?: number; // Tiền thừa nếu khách trả dư
+  createdAt: string;
+}
+
+export interface CustomerDebtSummary {
+  customerKey: string; // Số điện thoại hoặc tên chuẩn hoá
+  customerName: string;
+  customerPhone: string;
+  customerAddress?: string;
+  totalOrdersCount: number;
+  unpaidOrdersCount: number;
+  totalOrderValue: number; // Tổng giá trị tất cả đơn
+  totalPaid: number; // Tổng tiền đã thanh toán
+  totalRemainingDebt: number; // Tổng dư nợ hiện tại
+  overdueAmount: number; // Nợ quá hạn
+  isOverdue: boolean;
+  earliestDueDate?: string;
+  lastPaymentDate?: string;
+  lastPaymentAmount?: number;
+  orders: Order[];
+  payments: CustomerPaymentRecord[];
 }
 
 export interface Staff {

@@ -15,6 +15,9 @@ import {
   DistributorQuote,
   DepartureLocation,
   DeliveryTrip,
+  CustomerPaymentRecord,
+  CustomerPaymentAllocation,
+  CustomerDebtSummary,
 } from '../types';
 import {
   INITIAL_PRODUCTS,
@@ -58,6 +61,7 @@ const STORAGE_KEYS = {
   DEPARTURE_LOCATIONS: 'ordermanager_departure_locations_v5',
   ACTIVE_DEPARTURE_ID: 'ordermanager_active_departure_id_v5',
   DELIVERY_TRIPS: 'ordermanager_delivery_trips_v5',
+  CUSTOMER_PAYMENTS: 'ordermanager_customer_payments_v5',
 };
 
 // Event listener mechanism for reactivity
@@ -77,7 +81,7 @@ export const notifyListeners = () => {
 
 // Real-time synchronization event hooks
 export type EntityChangeHandler = (
-  entity: 'order' | 'product' | 'trip' | 'location',
+  entity: 'order' | 'product' | 'trip' | 'location' | 'staff',
   action: 'save' | 'delete',
   data: any
 ) => void;
@@ -89,7 +93,7 @@ export const setEntityChangeHandler = (handler: EntityChangeHandler) => {
 };
 
 export const dispatchEntityChange = (
-  entity: 'order' | 'product' | 'trip' | 'location',
+  entity: 'order' | 'product' | 'trip' | 'location' | 'staff',
   action: 'save' | 'delete',
   data: any
 ) => {
@@ -741,12 +745,123 @@ export const DISTRIBUTOR_PRESETS = [
   'Khác (NPP tự do)',
 ];
 
+const MANAGED_DISTRIBUTORS_KEY = 'kdt89_managed_distributors';
+
+export const getManagedDistributors = (): string[] => {
+  try {
+    const raw = localStorage.getItem(MANAGED_DISTRIBUTORS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter((x) => typeof x === 'string' && x.trim());
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+};
+
+export const saveManagedDistributor = (name: string): string[] => {
+  const clean = name.trim();
+  if (!clean) return getManagedDistributors();
+  const list = getManagedDistributors();
+  if (!list.some((d) => d.toLowerCase() === clean.toLowerCase())) {
+    list.unshift(clean);
+    localStorage.setItem(MANAGED_DISTRIBUTORS_KEY, JSON.stringify(list));
+    notifyListeners();
+  }
+  return list;
+};
+
+export const deleteManagedDistributor = (name: string): string[] => {
+  const clean = name.trim().toLowerCase();
+  const list = getManagedDistributors().filter((d) => d.toLowerCase() !== clean);
+  localStorage.setItem(MANAGED_DISTRIBUTORS_KEY, JSON.stringify(list));
+  notifyListeners();
+  return list;
+};
+
 /**
- * Lấy toàn bộ danh sách tên NPP có trong hệ thống
+ * Đổi tên Nhà phân phối đồng bộ trên toàn bộ sản phẩm kho, lịch sử báo giá kho và danh sách NPP tùy chỉnh
+ */
+export const renameDistributorAcrossApp = (oldName: string, newName: string): number => {
+  const cleanOld = oldName.trim();
+  const cleanNew = newName.trim();
+  if (!cleanOld || !cleanNew || cleanOld === cleanNew) return 0;
+
+  const oldLower = cleanOld.toLowerCase();
+  const products = getProducts();
+  let updatedCount = 0;
+
+  const updatedProducts = products.map((p) => {
+    let changed = false;
+    const nextProd: Product = { ...p };
+
+    if (p.distributorName && p.distributorName.trim().toLowerCase() === oldLower) {
+      nextProd.distributorName = cleanNew;
+      changed = true;
+    }
+
+    if (Array.isArray(p.distributorQuotes) && p.distributorQuotes.length > 0) {
+      let quoteChanged = false;
+      nextProd.distributorQuotes = p.distributorQuotes.map((q) => {
+        if (q.distributorName && q.distributorName.trim().toLowerCase() === oldLower) {
+          quoteChanged = true;
+          return { ...q, distributorName: cleanNew };
+        }
+        return q;
+      });
+      if (quoteChanged) changed = true;
+    }
+
+    if (changed) {
+      updatedCount++;
+      dispatchEntityChange('product', 'save', nextProd);
+    }
+    return nextProd;
+  });
+
+  if (updatedCount > 0) {
+    localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(updatedProducts));
+  }
+
+  // Update managed distributors list
+  const managed = getManagedDistributors();
+  const nextManaged = managed.map((d) => (d.trim().toLowerCase() === oldLower ? cleanNew : d));
+  if (!nextManaged.some((d) => d.trim().toLowerCase() === cleanNew.toLowerCase())) {
+    nextManaged.unshift(cleanNew);
+  }
+  localStorage.setItem(MANAGED_DISTRIBUTORS_KEY, JSON.stringify(Array.from(new Set(nextManaged))));
+
+  notifyListeners();
+  return updatedCount;
+};
+
+/**
+ * Lấy toàn bộ danh sách tên NPP có trong hệ thống (gồm Presets + Kho hàng + KDT Price Hub Suppliers)
  */
 export const getAllDistributorNames = (): string[] => {
   const products = getProducts();
-  const set = new Set<string>(DISTRIBUTOR_PRESETS);
+  const set = new Set<string>();
+
+  // Include active suppliers from KDT Price Hub first
+  try {
+    const rawSup = localStorage.getItem('kdt89_price_suppliers');
+    if (rawSup) {
+      const sups = JSON.parse(rawSup);
+      if (Array.isArray(sups)) {
+        sups.forEach((s: any) => {
+          if (s && s.isActive !== false && s.name && String(s.name).trim()) {
+            set.add(String(s.name).trim());
+          }
+        });
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  getManagedDistributors().forEach((d) => set.add(d));
+
   products.forEach((p) => {
     if (p.distributorName && p.distributorName.trim()) {
       set.add(p.distributorName.trim());
@@ -759,6 +874,8 @@ export const getAllDistributorNames = (): string[] => {
       });
     }
   });
+
+  DISTRIBUTOR_PRESETS.forEach((p) => set.add(p));
   return Array.from(set);
 };
 
@@ -947,7 +1064,10 @@ export const exportProductPriceAuditAsCsv = (productsToExport?: Product[]) => {
 export const getStaff = (): Staff[] => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.STAFF);
-    if (data) return JSON.parse(data);
+    if (data) {
+      const parsed = JSON.parse(data);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
   } catch (e) {
     console.error('Error reading staff', e);
   }
@@ -958,8 +1078,13 @@ export const getStaff = (): Staff[] => {
 export const getActiveStaff = (): Staff => {
   const staffList = getStaff();
   const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_STAFF_ID);
-  const found = staffList.find((s) => s.id === activeId || s.employeeId === activeId);
-  return found || staffList[0];
+  const found = staffList.find(
+    (s) =>
+      s.id === activeId ||
+      s.employeeId === activeId ||
+      (activeId && s.employeeId.toLowerCase() === activeId.toLowerCase())
+  );
+  return found || staffList[0] || INITIAL_STAFF[0];
 };
 
 export const setActiveStaff = (staffId: string) => {
@@ -971,23 +1096,67 @@ export const saveStaff = (staffData: Omit<Staff, 'id'> & { id?: string }): Staff
   const staffList = getStaff();
   let savedStaff: Staff;
 
+  const cleanEmpId = (staffData.employeeId || '').trim().toUpperCase();
+  const cleanName = (staffData.employeeName || '').trim();
+  const cleanPhone = (staffData.phone || '').trim();
+  const cleanEmail = (staffData.email || `${cleanEmpId.toLowerCase()}@ordermanager.vn`).trim();
+
   if (staffData.id) {
     const index = staffList.findIndex((s) => s.id === staffData.id);
     if (index !== -1) {
-      savedStaff = { ...staffList[index], ...staffData };
+      savedStaff = {
+        ...staffList[index],
+        ...staffData,
+        employeeId: cleanEmpId || staffList[index].employeeId,
+        employeeName: cleanName || staffList[index].employeeName,
+        phone: cleanPhone,
+        email: cleanEmail,
+      };
       staffList[index] = savedStaff;
     } else {
-      savedStaff = { ...staffData, id: `staff-${Date.now()}` };
+      savedStaff = {
+        ...staffData,
+        id: staffData.id,
+        employeeId: cleanEmpId,
+        employeeName: cleanName,
+        phone: cleanPhone,
+        email: cleanEmail,
+      };
       staffList.push(savedStaff);
     }
   } else {
-    savedStaff = { ...staffData, id: `staff-${Date.now()}` };
+    savedStaff = {
+      ...staffData,
+      id: `staff-${Date.now()}`,
+      employeeId: cleanEmpId,
+      employeeName: cleanName,
+      phone: cleanPhone,
+      email: cleanEmail,
+    };
     staffList.push(savedStaff);
   }
 
   localStorage.setItem(STORAGE_KEYS.STAFF, JSON.stringify(staffList));
   notifyListeners();
+  dispatchEntityChange('staff', 'save', savedStaff);
   return savedStaff;
+};
+
+export const deleteStaff = (staffId: string): boolean => {
+  const staffList = getStaff();
+  if (staffList.length <= 1) return false;
+
+  const filtered = staffList.filter((s) => s.id !== staffId);
+  if (filtered.length === staffList.length) return false;
+
+  localStorage.setItem(STORAGE_KEYS.STAFF, JSON.stringify(filtered));
+  const activeId = localStorage.getItem(STORAGE_KEYS.ACTIVE_STAFF_ID);
+  if (activeId === staffId && filtered[0]) {
+    localStorage.setItem(STORAGE_KEYS.ACTIVE_STAFF_ID, filtered[0].id);
+  }
+  notifyListeners();
+  dispatchEntityChange('staff', 'delete', staffId);
+  return true;
 };
 
 // --- ORDERS ---
@@ -1918,6 +2087,7 @@ export const resetToDemoData = () => {
   localStorage.setItem(STORAGE_KEYS.CATEGORIES, JSON.stringify(INITIAL_CATEGORIES));
   localStorage.setItem(STORAGE_KEYS.BRANDS, JSON.stringify(INITIAL_BRANDS));
   localStorage.setItem(STORAGE_KEYS.ACTIVE_STAFF_ID, INITIAL_STAFF[0].id);
+  localStorage.setItem(STORAGE_KEYS.CUSTOMER_PAYMENTS, JSON.stringify([]));
   notifyListeners();
 };
 
@@ -2579,6 +2749,9 @@ export const recordDebtPayment = (
     receivedBy: string;
     receiptCode?: string;
     date?: string;
+    bankTransactionCode?: string;
+    bankTransferNotice?: string;
+    bankProofImages?: string[];
   }
 ): Order | null => {
   const orders = getOrders();
@@ -2602,6 +2775,9 @@ export const recordDebtPayment = (
     method: payment.method,
     note: payment.note || 'Thu hồi công nợ',
     receivedBy: payment.receivedBy || 'Kế toán',
+    ...(payment.bankTransactionCode ? { bankTransactionCode: payment.bankTransactionCode } : {}),
+    ...(payment.bankTransferNotice ? { bankTransferNotice: payment.bankTransferNotice } : {}),
+    ...(payment.bankProofImages && payment.bankProofImages.length > 0 ? { bankProofImages: payment.bankProofImages } : {}),
   };
 
   const existingLogs = currentOrder.paymentLogs || [];
@@ -2631,6 +2807,7 @@ export const recordDebtPayment = (
 
   orders[index] = updatedOrder;
   localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+  dispatchEntityChange('order', 'save', updatedOrder);
   notifyListeners();
   return updatedOrder;
 };
@@ -2651,6 +2828,7 @@ export const updateOrderDebtDueDate = (orderId: string, debtDueDate: string): Or
 
   orders[index] = updatedOrder;
   localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+  dispatchEntityChange('order', 'save', updatedOrder);
   notifyListeners();
   return updatedOrder;
 };
@@ -2705,6 +2883,7 @@ export const settleShipperCod = (
 
   orders[index] = updatedOrder;
   localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+  dispatchEntityChange('order', 'save', updatedOrder);
   notifyListeners();
   return updatedOrder;
 };
@@ -2783,6 +2962,426 @@ export const exportDebtListAsCsv = (orders: Order[]) => {
   const link = document.createElement('a');
   link.setAttribute('href', url);
   link.setAttribute('download', `OrderManager_SoCongNo_${new Date().toISOString().slice(0, 10)}.csv`);
+  link.click();
+  URL.revokeObjectURL(url);
+};
+
+/**
+ * ========================================================
+ * PHÂN HỆ QUẢN LÝ CÔNG NỢ THEO KHÁCH HÀNG (CUSTOMER LEDGER)
+ * Hỗ trợ thu nợ lắc nhắc (5tr, 10tr...) và tự động cấn trừ (FIFO)
+ * ========================================================
+ */
+
+/**
+ * Lấy danh sách toàn bộ phiếu thu / lịch sử trả nợ theo khách hàng
+ */
+export const getCustomerPayments = (): CustomerPaymentRecord[] => {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.CUSTOMER_PAYMENTS);
+    if (data) {
+      return JSON.parse(data);
+    }
+  } catch (err) {
+    console.error('Error reading customer payments from localStorage:', err);
+  }
+  return [];
+};
+
+/**
+ * Ghi nhận một phiếu thu / khách trả nợ lắc nhắc (5tr, 10tr...) và tự động cấn trừ vào các đơn hàng cũ nhất (FIFO)
+ */
+export const recordCustomerDebtPayment = (paymentData: {
+  customerName: string;
+  customerPhone: string;
+  customerAddress?: string;
+  amount: number;
+  paymentMethod: 'cash' | 'bank_transfer' | 'card' | 'momo_vnpay';
+  receivedBy: string;
+  note?: string;
+  receiptCode?: string;
+  date?: string;
+  bankTransactionCode?: string;
+  bankTransferNotice?: string;
+  bankProofImages?: string[];
+}): {
+  paymentRecord: CustomerPaymentRecord;
+  updatedOrders: Order[];
+  excessAmount: number;
+} => {
+  const orders = getOrders();
+  const cleanPhone = (paymentData.customerPhone || '').trim();
+  const cleanName = (paymentData.customerName || '').trim().toLowerCase();
+  const paymentAmount = Math.max(0, Number(paymentData.amount) || 0);
+
+  if (paymentAmount <= 0) {
+    throw new Error('Số tiền thanh toán phải lớn hơn 0');
+  }
+
+  const paymentDate = paymentData.date || new Date().toISOString();
+  const receiptCode =
+    paymentData.receiptCode && paymentData.receiptCode.trim()
+      ? paymentData.receiptCode.trim().toUpperCase()
+      : `PT-KH-${Date.now().toString().slice(-6)}`;
+
+  // Find all unpaid orders of this customer
+  const customerUnpaidOrders = orders
+    .filter((o) => {
+      const matchPhone = cleanPhone && (o.customerPhone || '').trim() === cleanPhone;
+      const matchName = cleanName && (o.customerName || '').trim().toLowerCase() === cleanName;
+      const hasDebt = (o.remainingAmount || 0) > 0;
+      return (matchPhone || matchName) && hasDebt;
+    })
+    .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || '')); // FIFO: Oldest order first
+
+  let remainingToAllocate = paymentAmount;
+  const allocations: CustomerPaymentAllocation[] = [];
+  const updatedOrdersToSync: Order[] = [];
+
+  for (let i = 0; i < customerUnpaidOrders.length; i++) {
+    const order = customerUnpaidOrders[i];
+    if (remainingToAllocate <= 0) break;
+    const orderDebt = order.remainingAmount || 0;
+    const allocated = Math.min(orderDebt, remainingToAllocate);
+
+    const newPrepaid = (order.prepaidAmount || 0) + allocated;
+    const newRemaining = Math.max(0, order.totalAmount - newPrepaid);
+
+    let newPaymentStatus: 'paid' | 'partial' | 'unpaid' = 'unpaid';
+    if (newRemaining <= 0) {
+      newPaymentStatus = 'paid';
+    } else if (newPrepaid > 0) {
+      newPaymentStatus = 'partial';
+    }
+
+    const isDelivered = order.status === 'delivered' || order.status === 'completed';
+    const newCodSettled = newPaymentStatus === 'paid' && isDelivered ? true : order.codSettledToShop;
+
+    const logId = `pay-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const newOrderLog: PaymentLog = {
+      id: logId,
+      receiptCode: receiptCode,
+      date: paymentDate,
+      amount: allocated,
+      method: paymentData.paymentMethod,
+      note: `Khách trả nợ (${paymentData.note || 'Khách chuyển tiền lắc nhắc'}) - Cấn trừ ${formatVND(allocated)}`,
+      receivedBy: paymentData.receivedBy || 'Kế toán',
+      ...(paymentData.bankTransactionCode ? { bankTransactionCode: paymentData.bankTransactionCode } : {}),
+      ...(paymentData.bankTransferNotice ? { bankTransferNotice: paymentData.bankTransferNotice } : {}),
+      // Chỉ gắn ảnh vào log của đơn đầu tiên để tránh nhân bản dung lượng ảnh qua nhiều đơn
+      ...(i === 0 && paymentData.bankProofImages && paymentData.bankProofImages.length > 0
+        ? { bankProofImages: paymentData.bankProofImages }
+        : {}),
+    };
+
+    const updatedOrder: Order = {
+      ...order,
+      prepaidAmount: newPrepaid,
+      remainingAmount: newRemaining,
+      paymentStatus: newPaymentStatus,
+      codSettledToShop: newCodSettled,
+      paymentLogs: [newOrderLog, ...(order.paymentLogs || [])],
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Update in main orders list
+    const mainIndex = orders.findIndex((o) => o.id === order.id);
+    if (mainIndex !== -1) {
+      orders[mainIndex] = updatedOrder;
+    }
+
+    allocations.push({
+      orderId: order.id,
+      orderCode: order.orderCode,
+      allocatedAmount: allocated,
+      remainingAfter: newRemaining,
+    });
+    updatedOrdersToSync.push(updatedOrder);
+
+    remainingToAllocate -= allocated;
+  }
+
+  // Save updated orders
+  localStorage.setItem(STORAGE_KEYS.ORDERS, JSON.stringify(orders));
+
+  // Create Customer Payment Record
+  const newPaymentRecord: CustomerPaymentRecord = {
+    id: `cpay-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    receiptCode,
+    customerName: paymentData.customerName,
+    customerPhone: paymentData.customerPhone,
+    customerAddress: paymentData.customerAddress,
+    date: paymentDate,
+    amount: paymentAmount,
+    paymentMethod: paymentData.paymentMethod,
+    receivedBy: paymentData.receivedBy || 'Kế toán',
+    note: paymentData.note || 'Khách chuyển tiền / trả nợ lắc nhắc',
+    bankTransactionCode: paymentData.bankTransactionCode,
+    bankTransferNotice: paymentData.bankTransferNotice,
+    bankProofImages: paymentData.bankProofImages,
+    settledOrdersCount: allocations.length,
+    allocations,
+    excessAmount: remainingToAllocate > 0 ? remainingToAllocate : 0,
+    createdAt: new Date().toISOString(),
+  };
+
+  const existingPayments = getCustomerPayments();
+  const updatedPayments = [newPaymentRecord, ...existingPayments];
+  localStorage.setItem(STORAGE_KEYS.CUSTOMER_PAYMENTS, JSON.stringify(updatedPayments));
+
+  // Dispatch sync for each updated order
+  updatedOrdersToSync.forEach((uo) => {
+    dispatchEntityChange('order', 'save', uo);
+  });
+
+  notifyListeners();
+
+  return {
+    paymentRecord: newPaymentRecord,
+    updatedOrders: updatedOrdersToSync,
+    excessAmount: remainingToAllocate > 0 ? remainingToAllocate : 0,
+  };
+};
+
+/**
+ * Tổng hợp Sổ Nợ Theo Khách Hàng (Customer Debt Summaries)
+ */
+export const getCustomerDebtSummaries = (customOrders?: Order[]): CustomerDebtSummary[] => {
+  const orders = customOrders || getOrders();
+  const payments = getCustomerPayments();
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  // Group orders by normalized customer key (phone or clean name)
+  const map = new Map<string, {
+    customerKey: string;
+    customerName: string;
+    customerPhone: string;
+    customerAddress?: string;
+    orders: Order[];
+  }>();
+
+  orders.forEach((o) => {
+    const phone = (o.customerPhone || '').trim();
+    const name = (o.customerName || '').trim();
+    if (!phone && !name) return;
+
+    // Use phone as primary key, or normalized name if phone is missing
+    const key = phone ? phone.replace(/[^0-9]/g, '') : name.toLowerCase();
+
+    if (!map.has(key)) {
+      map.set(key, {
+        customerKey: key,
+        customerName: name || 'Khách lẻ',
+        customerPhone: phone || 'Chưa có SĐT',
+        customerAddress: o.deliveryAddress,
+        orders: [],
+      });
+    }
+
+    const entry = map.get(key)!;
+    // Keep most recent address/name
+    if (name && entry.customerName === 'Khách lẻ') entry.customerName = name;
+    if (o.deliveryAddress && !entry.customerAddress) entry.customerAddress = o.deliveryAddress;
+    entry.orders.push(o);
+  });
+
+  const summaries: CustomerDebtSummary[] = [];
+
+  map.forEach((val, key) => {
+    // Sort orders newest first
+    const sortedOrders = [...val.orders].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+    let totalOrderValue = 0;
+    let totalPaid = 0;
+    let totalRemainingDebt = 0;
+    let overdueAmount = 0;
+    let unpaidOrdersCount = 0;
+    let earliestDueDate: string | undefined = undefined;
+
+    sortedOrders.forEach((o) => {
+      const remaining = o.remainingAmount || 0;
+      const prepaid = o.prepaidAmount || 0;
+      totalOrderValue += o.totalAmount || 0;
+      totalPaid += prepaid;
+
+      if (remaining > 0) {
+        unpaidOrdersCount++;
+        totalRemainingDebt += remaining;
+
+        if (o.debtDueDate && o.debtDueDate < todayStr) {
+          overdueAmount += remaining;
+        }
+
+        if (o.debtDueDate) {
+          if (!earliestDueDate || o.debtDueDate < earliestDueDate) {
+            earliestDueDate = o.debtDueDate;
+          }
+        }
+      }
+    });
+
+    // Find customer payments matching this customer
+    const customerPayments = payments.filter((p) => {
+      const matchPhone = val.customerPhone && (p.customerPhone || '').trim().replace(/[^0-9]/g, '') === key;
+      const matchName = val.customerName && (p.customerName || '').trim().toLowerCase() === val.customerName.toLowerCase();
+      return matchPhone || matchName;
+    });
+
+    // Determine last payment date & amount
+    let lastPaymentDate: string | undefined = undefined;
+    let lastPaymentAmount: number | undefined = undefined;
+
+    if (customerPayments.length > 0) {
+      lastPaymentDate = customerPayments[0].date;
+      lastPaymentAmount = customerPayments[0].amount;
+    } else {
+      // Fallback: check paymentLogs across orders
+      let latestLog: PaymentLog | null = null;
+      sortedOrders.forEach((o) => {
+        (o.paymentLogs || []).forEach((log) => {
+          if (!latestLog || (log.date || '') > (latestLog.date || '')) {
+            latestLog = log;
+          }
+        });
+      });
+      if (latestLog) {
+        lastPaymentDate = (latestLog as PaymentLog).date;
+        lastPaymentAmount = (latestLog as PaymentLog).amount;
+      }
+    }
+
+    summaries.push({
+      customerKey: key,
+      customerName: val.customerName,
+      customerPhone: val.customerPhone,
+      customerAddress: val.customerAddress,
+      totalOrdersCount: sortedOrders.length,
+      unpaidOrdersCount,
+      totalOrderValue,
+      totalPaid,
+      totalRemainingDebt,
+      overdueAmount,
+      isOverdue: overdueAmount > 0,
+      earliestDueDate,
+      lastPaymentDate,
+      lastPaymentAmount,
+      orders: sortedOrders,
+      payments: customerPayments,
+    });
+  });
+
+  return summaries;
+};
+
+/**
+ * Xuất sao kê công nợ dạng văn bản để gửi Zalo / SMS cho khách hàng
+ */
+export const exportCustomerDebtStatementAsText = (
+  summary: CustomerDebtSummary,
+  storeInfo: StoreInfo
+): string => {
+  const unpaidOrders = summary.orders.filter((o) => (o.remainingAmount || 0) > 0);
+  const unpaidLines = unpaidOrders
+    .map(
+      (o, i) =>
+        `${i + 1}. Đơn ${o.orderCode} (${formatDateVI(o.createdAt?.slice(0, 10))}): Còn nợ ${formatVND(o.remainingAmount || 0)}${
+          o.debtDueDate ? ` - Hạn: ${formatDateVI(o.debtDueDate)}` : ''
+        }`
+    )
+    .join('\n');
+
+  const recentPayments = summary.payments.slice(0, 5);
+  const paymentLines =
+    recentPayments.length > 0
+      ? recentPayments
+          .map(
+            (p) =>
+              `- Ngày ${formatDateVI(p.date?.slice(0, 10))}: Đã nhận ${formatVND(p.amount)} (${
+                p.paymentMethod === 'bank_transfer' ? 'Chuyển khoản' : 'Tiền mặt'
+              }${p.note ? ` - ${p.note}` : ''})`
+          )
+          .join('\n')
+      : '- Chưa có lịch sử chuyển tiền gần đây.';
+
+  return `KÍNH GỬI ANH/CHỊ: ${summary.customerName.toUpperCase()}
+Số điện thoại: ${summary.customerPhone}
+----------------------------------------
+ĐỐI SOÁT CÔNG NỢ - CỬA HÀNG ${storeInfo.name.toUpperCase()}
+
+1. Tổng tiền hàng đã mua: ${formatVND(summary.totalOrderValue)} (${summary.totalOrdersCount} đơn hàng)
+2. Tổng tiền đã thanh toán: ${formatVND(summary.totalPaid)}
+👉 DƯ NỢ CÒN LẠI HIỆN TẠI: ${formatVND(summary.totalRemainingDebt)}
+${summary.isOverdue ? `⚠️ Trong đó nợ quá hạn: ${formatVND(summary.overdueAmount)}` : '✅ Công nợ trong hạn'}
+
+----------------------------------------
+DANH SÁCH ĐƠN HÀNG CÒN NỢ (${unpaidOrders.length} đơn):
+${unpaidLines || '- Quý khách đã tất toán hết đơn hàng.'}
+
+----------------------------------------
+CÁC ĐỢT CHUYỂN TIỀN GẦN NHẤT:
+${paymentLines}
+
+----------------------------------------
+THÔNG TIN TÀI KHOẢN NHẬN THANH TOÁN:
+- Đơn vị thụ hưởng: ${storeInfo.name}
+- Số tài khoản: ${storeInfo.bankAccount || '0312345678 (MB Bank / Vietcombank)'}
+- Nội dung CK: TT NO ${summary.customerPhone} - ${summary.customerName}
+- Hotline hỗ trợ: ${storeInfo.phone}
+
+Xin chân thành cảm ơn Quý khách đã luôn tin tưởng và ủng hộ ${storeInfo.name}!`;
+};
+
+/**
+ * Xuất danh sách Sổ nợ theo Khách hàng ra file CSV Excel
+ */
+export const exportCustomerDebtListAsCsv = (customers: CustomerDebtSummary[]) => {
+  const headers = [
+    'Khách hàng',
+    'Số điện thoại',
+    'Địa chỉ',
+    'Tổng tiền hàng đã mua (VNĐ)',
+    'Tổng đã thanh toán (VNĐ)',
+    'Dư nợ còn lại (VNĐ)',
+    'Nợ quá hạn (VNĐ)',
+    'Hạn thanh toán sớm nhất',
+    'Lần chuyển tiền gần nhất',
+    'Số đơn nợ / Tổng đơn',
+    'Trạng thái nợ',
+  ];
+
+  const rows = customers.map((c) => {
+    const statusText =
+      c.totalRemainingDebt <= 0
+        ? 'Đã hết nợ'
+        : c.isOverdue
+        ? 'Có nợ quá hạn'
+        : 'Trong hạn nợ';
+
+    const lastPayText = c.lastPaymentDate
+      ? `${formatDateVI(c.lastPaymentDate.slice(0, 10))} (${formatVND(c.lastPaymentAmount || 0)})`
+      : 'Chưa có';
+
+    return [
+      `"${c.customerName.replace(/"/g, '""')}"`,
+      `"${c.customerPhone}"`,
+      `"${(c.customerAddress || '').replace(/"/g, '""')}"`,
+      c.totalOrderValue,
+      c.totalPaid,
+      c.totalRemainingDebt,
+      c.overdueAmount,
+      `"${c.earliestDueDate ? formatDateVI(c.earliestDueDate) : 'Không có'}"`,
+      `"${lastPayText}"`,
+      `"${c.unpaidOrdersCount}/${c.totalOrdersCount}"`,
+      `"${statusText}"`,
+    ].join(',');
+  });
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\r\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', `OrderManager_SoNoKhachHang_${new Date().toISOString().slice(0, 10)}.csv`);
   link.click();
   URL.revokeObjectURL(url);
 };

@@ -91,6 +91,8 @@ export const DistributorQuoteModal: React.FC<DistributorQuoteModalProps> = ({
   const [desiredMarginPct, setDesiredMarginPct] = useState<number>(10);
   const [copiedQuoteNotice, setCopiedQuoteNotice] = useState<boolean>(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  const [formErrorMsg, setFormErrorMsg] = useState<string | null>(null);
+  const [confirmDeleteQuoteId, setConfirmDeleteQuoteId] = useState<string | null>(null);
 
   // Real-time calculations
   const parsedPrice = typeof quotedPrice === 'number' ? quotedPrice : 0;
@@ -120,17 +122,18 @@ export const DistributorQuoteModal: React.FC<DistributorQuoteModalProps> = ({
   // Handler: Save quote to product
   const handleSaveQuote = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormErrorMsg(null);
     const finalDistributorName = isCustomDistributor
       ? customDistributorInput.trim()
       : distributorName.trim();
 
     if (!finalDistributorName) {
-      alert('Vui lòng chọn hoặc nhập tên Nhà phân phối báo giá!');
+      setFormErrorMsg('Vui lòng chọn hoặc nhập tên Nhà phân phối báo giá!');
       return;
     }
 
     if (!parsedPrice || parsedPrice <= 0) {
-      alert('Vui lòng nhập giá báo từ Nhà phân phối hợp lệ!');
+      setFormErrorMsg('Vui lòng nhập giá báo từ Nhà phân phối hợp lệ!');
       return;
     }
 
@@ -162,11 +165,10 @@ export const DistributorQuoteModal: React.FC<DistributorQuoteModalProps> = ({
 
   // Handler: Delete Quote
   const handleDeleteQuote = (quoteId: string) => {
-    if (window.confirm('Bạn có chắc chắn muốn xóa báo giá này khỏi lịch sử?')) {
-      const updated = deleteDistributorQuoteFromProduct(product.id, quoteId);
-      if (updated && onProductUpdated) {
-        onProductUpdated(updated);
-      }
+    const updated = deleteDistributorQuoteFromProduct(product.id, quoteId);
+    setConfirmDeleteQuoteId(null);
+    if (updated && onProductUpdated) {
+      onProductUpdated(updated);
     }
   };
 
@@ -271,6 +273,15 @@ Liên hệ: Điện Máy KDT-89 Logistics (0977 11 88 99)`;
             <div className="bg-emerald-600 text-white p-3.5 rounded-2xl flex items-center space-x-2 shadow-lg animate-in fade-in duration-200">
               <CheckCircle2 className="w-5 h-5 text-emerald-200 shrink-0" />
               <span className="text-xs font-bold">{saveSuccessMsg}</span>
+            </div>
+          )}
+
+          {formErrorMsg && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-700 p-3 rounded-2xl flex items-center justify-between text-xs font-bold">
+              <span>{formErrorMsg}</span>
+              <button type="button" onClick={() => setFormErrorMsg(null)} className="px-2 py-0.5 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
             </div>
           )}
 
@@ -782,15 +793,34 @@ Liên hệ: Điện Máy KDT-89 Logistics (0977 11 88 99)`;
                               </span>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteQuote(q.id)}
-                              className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors text-xs font-semibold flex items-center space-x-1 cursor-pointer"
-                              title="Xóa báo giá này"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span className="hidden sm:inline">Xóa</span>
-                            </button>
+                            {confirmDeleteQuoteId === q.id ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteQuote(q.id)}
+                                  className="px-2.5 py-1 bg-rose-600 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  Xác nhận xóa
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteQuoteId(null)}
+                                  className="px-2 py-1 bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  Hủy
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteQuoteId(q.id)}
+                                className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors text-xs font-semibold flex items-center space-x-1 cursor-pointer"
+                                title="Xóa báo giá này"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Xóa</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>

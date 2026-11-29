@@ -24,33 +24,51 @@ import {
   Award,
   Sparkles,
   RefreshCw,
+  ChevronLeft,
+  Edit2,
+  Trash2,
 } from 'lucide-react';
 import { Product } from '../types';
 import {
   formatVND,
   formatDateVI,
   getAllDistributorNames,
+  getManagedDistributors,
+  saveManagedDistributor,
+  deleteManagedDistributor,
+  renameDistributorAcrossApp,
   DISTRIBUTOR_PRESETS,
   getCategories,
   getBrands,
   getStoreInfo,
   saveProduct,
+  subscribeToStorage,
 } from '../services/storageService';
+import { getSuppliers, saveSupplier } from '../services/priceHubService';
 import { DistributorQuoteModal } from './DistributorQuoteModal';
 
 interface PriceLookupProps {
   products: Product[];
   onNavigateToInventory?: () => void;
   onNavigateToCreateOrder?: (product?: Product) => void;
+  onNavigateBack?: () => void;
 }
 
 export const PriceLookup: React.FC<PriceLookupProps> = ({
   products,
   onNavigateToInventory,
   onNavigateToCreateOrder,
+  onNavigateBack,
 }) => {
+  const [refreshTick, setRefreshTick] = React.useState(0);
+
+  React.useEffect(() => {
+    const unsub = subscribeToStorage(() => setRefreshTick((t) => t + 1));
+    return unsub;
+  }, []);
+
   const storeInfo = getStoreInfo();
-  const allDistributors = getAllDistributorNames();
+  const allDistributors = useMemo(() => getAllDistributorNames(), [products, refreshTick]);
   const allCategories = getCategories();
   const allBrands = getBrands();
 
@@ -71,6 +89,13 @@ export const PriceLookup: React.FC<PriceLookupProps> = ({
   const [calcMarginPct, setCalcMarginPct] = useState<number>(10);
   const [copiedProductId, setCopiedProductId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  // NPP Management / Rename Modal
+  const [isManageNppModalOpen, setIsManageNppModalOpen] = useState(false);
+  const [newNppInput, setNewNppInput] = useState('');
+  const [editingNppName, setEditingNppName] = useState<string | null>(null);
+  const [editingNppValue, setEditingNppValue] = useState('');
 
   // Quick Add On-Demand Product Modal
   const [isAddQuickOnDemandOpen, setIsAddQuickOnDemandOpen] = useState(false);
@@ -176,8 +201,9 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
   // Handler: Save new on-demand product
   const handleSaveQuickOnDemand = (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorBanner(null);
     if (!newProductName.trim()) {
-      alert('Vui lòng nhập tên sản phẩm!');
+      setErrorBanner('Vui lòng nhập tên sản phẩm!');
       return;
     }
 
@@ -188,6 +214,10 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
     const discountPerUnit = Math.round(giftVal / minQty);
     const netCost = Math.max(0, basePrice - discountPerUnit);
     const retailPrice = Math.round((netCost * 1.12) / 10000) * 10000;
+
+    if (newProductNpp.trim()) {
+      saveManagedDistributor(newProductNpp.trim());
+    }
 
     saveProduct({
       name: newProductName.trim(),
@@ -218,6 +248,60 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  // Handler: Add managed distributor
+  const handleAddManagedNpp = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newNppInput.trim();
+    if (!trimmed) return;
+    saveManagedDistributor(trimmed);
+    setNewNppInput('');
+    setRefreshTick((t) => t + 1);
+    setToastMessage(`Đã thêm NPP "${trimmed}" vào danh sách!`);
+    setTimeout(() => setToastMessage(null), 3000);
+  };
+
+  // Handler: Rename NPP everywhere (Products + Managed Distributors + PriceHub Suppliers)
+  const handleSaveRenameNpp = (oldName: string) => {
+    const trimmed = editingNppValue.trim();
+    if (!trimmed || trimmed === oldName) {
+      setEditingNppName(null);
+      return;
+    }
+
+    const updatedProductsCount = renameDistributorAcrossApp(oldName, trimmed);
+
+    // Sync matching supplier in KDT Price Hub if exists
+    const matchingSupplier = getSuppliers().find(
+      (s) => s.name.trim().toLowerCase() === oldName.trim().toLowerCase()
+    );
+    if (matchingSupplier) {
+      saveSupplier({
+        ...matchingSupplier,
+        name: trimmed,
+      });
+    }
+
+    if (selectedDistributor === oldName) {
+      setSelectedDistributor(trimmed);
+    }
+
+    setEditingNppName(null);
+    setEditingNppValue('');
+    setRefreshTick((t) => t + 1);
+    setToastMessage(
+      `Đã đổi tên NPP "${oldName}" → "${trimmed}" (cập nhật ${updatedProductsCount} sản phẩm).`
+    );
+    setTimeout(() => setToastMessage(null), 4000);
+  };
+
+  const handleRemoveManagedNpp = (name: string) => {
+    deleteManagedDistributor(name);
+    if (selectedDistributor === name) setSelectedDistributor('all');
+    setRefreshTick((t) => t + 1);
+    setToastMessage(`Đã xóa NPP "${name}" khỏi danh sách tùy chỉnh.`);
+    setTimeout(() => setToastMessage(null), 3000);
+  };
+
   return (
     <div className="space-y-5 animate-in fade-in duration-150">
       {/* Top Banner & Header */}
@@ -239,6 +323,17 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onNavigateBack && (
+              <button
+                type="button"
+                onClick={onNavigateBack}
+                className="bg-white/10 hover:bg-white/20 text-white font-bold text-xs px-3.5 py-2.5 rounded-xl border border-white/20 flex items-center justify-center space-x-1.5 transition-all active:scale-95 cursor-pointer shadow-xs"
+                title="Quay lại trang trước"
+              >
+                <ChevronLeft className="w-4 h-4 text-purple-300 stroke-[2.5]" />
+                <span>Quay lại</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsAddQuickOnDemandOpen(true)}
@@ -246,6 +341,15 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
             >
               <Plus className="w-4 h-4 stroke-[3]" />
               <span>+ Thêm mã đi hỏi giá</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsManageNppModalOpen(true)}
+              className="bg-white/10 hover:bg-white/20 text-white font-bold text-xs px-3.5 py-2.5 rounded-xl border border-white/20 flex items-center justify-center space-x-1.5 transition-all cursor-pointer"
+            >
+              <Building2 className="w-4 h-4 text-amber-300" />
+              <span>Quản lý / Đổi tên NPP</span>
             </button>
 
             {onNavigateToInventory && (
@@ -270,6 +374,15 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
             <span>{toastMessage}</span>
           </div>
           <button onClick={() => setToastMessage(null)} className="text-emerald-700 hover:text-emerald-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {errorBanner && (
+        <div className="p-3 bg-rose-50 border border-rose-300 text-rose-800 rounded-xl text-xs font-bold flex items-center justify-between shadow-sm">
+          <span>{errorBanner}</span>
+          <button onClick={() => setErrorBanner(null)} className="text-rose-700 hover:text-rose-900">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -726,7 +839,7 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Mã SKU / Model</label>
                   <input
@@ -736,6 +849,21 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
                     onChange={(e) => setNewProductSku(e.target.value)}
                     className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl uppercase font-mono"
                   />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Ngành hàng</label>
+                  <select
+                    value={newProductCategory}
+                    onChange={(e) => setNewProductCategory(e.target.value)}
+                    className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl font-bold bg-white text-slate-800"
+                  >
+                    {allCategories.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div>
@@ -873,6 +1001,132 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
             setTimeout(() => setToastMessage(null), 3500);
           }}
         />
+      )}
+
+      {/* MODAL: MANAGE / RENAME NPP (DISTRIBUTORS) */}
+      {isManageNppModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden my-8">
+            <div className="bg-gradient-to-r from-slate-900 to-purple-950 text-white px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <Building2 className="w-5 h-5 text-amber-300" />
+                <h3 className="font-extrabold text-sm sm:text-base">
+                  Quản Lý & Đổi Tên Nhà Phân Phối (NPP)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsManageNppModalOpen(false);
+                  setEditingNppName(null);
+                }}
+                className="text-purple-200 hover:text-white p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Khi đổi tên một NPP tại đây, hệ thống tự động đồng bộ tên mới sang toàn bộ sản phẩm trong kho, bảng tra giá và KDT Price Hub.
+              </p>
+
+              <form onSubmit={handleAddManagedNpp} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  placeholder="Nhập tên NPP mới muốn thêm..."
+                  value={newNppInput}
+                  onChange={(e) => setNewNppInput(e.target.value)}
+                  className="flex-1 px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-xl shrink-0 cursor-pointer"
+                >
+                  + Thêm NPP
+                </button>
+              </form>
+
+              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl">
+                {allDistributors.map((npp) => {
+                  const isEditing = editingNppName === npp;
+                  const managedList = getManagedDistributors();
+                  const isCustom = managedList.includes(npp);
+
+                  return (
+                    <div key={npp} className="p-2.5 flex items-center justify-between gap-2 hover:bg-slate-50">
+                      {isEditing ? (
+                        <div className="flex items-center gap-1.5 flex-1">
+                          <input
+                            type="text"
+                            value={editingNppValue}
+                            onChange={(e) => setEditingNppValue(e.target.value)}
+                            className="flex-1 px-2.5 py-1.5 border border-purple-400 rounded-lg text-xs font-bold"
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSaveRenameNpp(npp)}
+                            className="px-2.5 py-1.5 bg-emerald-600 text-white rounded-lg font-bold cursor-pointer"
+                          >
+                            Lưu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingNppName(null)}
+                            className="px-2 py-1.5 bg-slate-200 text-slate-700 rounded-lg font-bold cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="font-bold text-slate-800 truncate">{npp}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingNppName(npp);
+                                setEditingNppValue(npp);
+                              }}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg cursor-pointer"
+                              title="Đổi tên NPP này"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            {isCustom && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveManagedNpp(npp)}
+                                className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg cursor-pointer"
+                                title="Xóa khỏi danh sách"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsManageNppModalOpen(false);
+                    setEditingNppName(null);
+                  }}
+                  className="px-4 py-2 bg-slate-800 text-white rounded-xl font-bold text-xs cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

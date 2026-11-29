@@ -9,7 +9,17 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { Order, Product, Staff, StoreInfo, DepartureLocation, DeliveryTrip } from '../types';
+import {
+  Order,
+  Product,
+  Staff,
+  StoreInfo,
+  DepartureLocation,
+  DeliveryTrip,
+  PriceProduct,
+  Supplier,
+  SupplierQuotation,
+} from '../types';
 import {
   getOrders,
   getProducts,
@@ -22,7 +32,22 @@ import {
   saveStaffList,
   saveStoreInfo,
   setEntityChangeHandler,
+  notifyListeners,
 } from './storageService';
+import {
+  getPriceProducts,
+  getSuppliers,
+  getQuotations,
+  getAuditLogs,
+  savePriceProducts,
+  saveSuppliers,
+  saveQuotations,
+  normalizePriceProduct,
+  normalizeSupplier,
+  normalizeQuotation,
+  notifyPriceHubListeners,
+  PRICE_HUB_KEYS,
+} from './priceHubService';
 
 export interface FirebaseSyncStatus {
   isConfigured: boolean;
@@ -76,6 +101,12 @@ setEntityChangeHandler((entity, action, data) => {
       saveTripToFirebase(data).catch(() => {});
     } else if (action === 'delete') {
       deleteTripFromFirebase(data).catch(() => {});
+    }
+  } else if (entity === 'staff') {
+    if (action === 'save') {
+      saveStaffToFirebase(data).catch(() => {});
+    } else if (action === 'delete') {
+      deleteStaffFromFirebase(data).catch(() => {});
     }
   }
 });
@@ -136,11 +167,11 @@ export async function syncAllToFirebase(): Promise<{ success: boolean; count: nu
     // 3. Sync Orders
     for (const order of orders) {
       const cleanOrder = {
-        id: String(order.id),
-        orderCode: String(order.orderCode),
-        customerName: String(order.customerName),
-        customerPhone: String(order.customerPhone),
-        deliveryAddress: String(order.deliveryAddress || ''),
+        id: String(order.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+        orderCode: String(order.orderCode || `ORD-${Date.now()}`).slice(0, 64),
+        customerName: String(order.customerName || 'Khách lẻ').slice(0, 128),
+        customerPhone: String(order.customerPhone || '0000000000').slice(0, 32),
+        deliveryAddress: String(order.deliveryAddress || '').slice(0, 512),
         deliveryLat: typeof order.deliveryLat === 'number' ? order.deliveryLat : 0,
         deliveryLng: typeof order.deliveryLng === 'number' ? order.deliveryLng : 0,
         storeLat: typeof order.storeLat === 'number' ? order.storeLat : 10.7418,
@@ -150,11 +181,11 @@ export async function syncAllToFirebase(): Promise<{ success: boolean; count: nu
         departureAddress: String(order.departureAddress || ''),
         employeeId: String(order.employeeId || ''),
         employeeName: String(order.employeeName || ''),
-        totalAmount: Number(order.totalAmount || 0),
-        subtotal: Number(order.subtotal || order.totalAmount || 0),
-        shippingFee: Number(order.shippingFee || 0),
-        prepaidAmount: Number(order.prepaidAmount || 0),
-        remainingAmount: Number(order.remainingAmount || 0),
+        totalAmount: Math.max(0, Number(order.totalAmount || 0)),
+        subtotal: Math.max(0, Number(order.subtotal || order.totalAmount || 0)),
+        shippingFee: Math.max(0, Number(order.shippingFee || 0)),
+        prepaidAmount: Math.max(0, Number(order.prepaidAmount || 0)),
+        remainingAmount: Math.max(0, Number(order.remainingAmount || 0)),
         deliveryDate: String(order.deliveryDate || ''),
         deliveryTime: String(order.deliveryTime || ''),
         deliveryStaffId: String(order.deliveryStaffId || ''),
@@ -164,9 +195,12 @@ export async function syncAllToFirebase(): Promise<{ success: boolean; count: nu
         paymentStatus: order.paymentStatus || 'unpaid',
         paymentMethod: String(order.paymentMethod || 'cod'),
         status: order.status || 'pending',
-        notes: String(order.notes || ''),
+        notes: String(order.notes || '').slice(0, 1000),
         createdAt: String(order.createdAt || new Date().toISOString()),
         updatedAt: String(order.updatedAt || new Date().toISOString()),
+        items: Array.isArray(order.items) ? JSON.parse(JSON.stringify(order.items)) : [],
+        deliveryLogs: Array.isArray(order.deliveryLogs) ? JSON.parse(JSON.stringify(order.deliveryLogs)) : [],
+        paymentLogs: Array.isArray(order.paymentLogs) ? JSON.parse(JSON.stringify(order.paymentLogs)) : [],
       };
 
       try {
@@ -203,13 +237,14 @@ export async function syncAllToFirebase(): Promise<{ success: boolean; count: nu
 
     // 4. Sync Staff
     for (const s of staff) {
+      const validRole = s.role === 'Admin' || s.role === 'Sales' || s.role === 'Delivery' ? s.role : 'Sales';
       const cleanStaff = {
-        id: String(s.id),
-        employeeId: String(s.employeeId),
-        employeeName: String(s.employeeName),
-        role: s.role || 'Sales',
+        id: String(s.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+        employeeId: String(s.employeeId || 'NV').trim().slice(0, 64),
+        employeeName: String(s.employeeName || 'Nhân viên').trim().slice(0, 128),
+        role: validRole,
         email: String(s.email || ''),
-        phone: String(s.phone || ''),
+        phone: String(s.phone || '').slice(0, 32),
         avatar: String(s.avatar || ''),
       };
 
@@ -250,6 +285,51 @@ export async function syncAllToFirebase(): Promise<{ success: boolean; count: nu
         await setDoc(doc(db, 'deliveryTrips', cleanTrip.id), cleanTrip);
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `deliveryTrips/${cleanTrip.id}`);
+      }
+    }
+
+    // 6. Sync KDT Price Hub (Suppliers, PriceProducts, Quotations, AuditLogs)
+    const priceProducts = getPriceProducts();
+    for (const pp of priceProducts) {
+      if (pp.id && /^[a-zA-Z0-9_-]+$/.test(pp.id)) {
+        try {
+          await setDoc(doc(db, 'priceProducts', pp.id), JSON.parse(JSON.stringify(pp)));
+        } catch (err) {
+          console.warn(`Could not sync priceProduct ${pp.id}:`, err);
+        }
+      }
+    }
+
+    const suppliers = getSuppliers();
+    for (const sup of suppliers) {
+      if (sup.id && /^[a-zA-Z0-9_-]+$/.test(sup.id)) {
+        try {
+          await setDoc(doc(db, 'suppliers', sup.id), JSON.parse(JSON.stringify(sup)));
+        } catch (err) {
+          console.warn(`Could not sync supplier ${sup.id}:`, err);
+        }
+      }
+    }
+
+    const quotations = getQuotations();
+    for (const q of quotations) {
+      if (q.id && /^[a-zA-Z0-9_-]+$/.test(q.id)) {
+        try {
+          await setDoc(doc(db, 'supplierQuotations', q.id), JSON.parse(JSON.stringify(q)));
+        } catch (err) {
+          console.warn(`Could not sync quotation ${q.id}:`, err);
+        }
+      }
+    }
+
+    const auditLogs = getAuditLogs().slice(0, 50);
+    for (const log of auditLogs) {
+      if (log.id && /^[a-zA-Z0-9_-]+$/.test(log.id)) {
+        try {
+          await setDoc(doc(db, 'quotationAuditLogs', log.id), JSON.parse(JSON.stringify(log)));
+        } catch {
+          // Audit logs are immutable after create; ignore update attempts
+        }
       }
     }
 
@@ -313,11 +393,58 @@ export async function pullFromFirebase(): Promise<{ success: boolean; ordersCoun
     const staffSnap = await getDocs(collection(db, 'staff'));
     const remoteStaff: Staff[] = [];
     staffSnap.forEach((docSnap) => {
-      remoteStaff.push(docSnap.data() as Staff);
+      const d = docSnap.data() as Staff;
+      if (d && d.id && d.employeeId) {
+        remoteStaff.push(d);
+      }
     });
 
     if (remoteStaff.length > 0) {
-      saveStaffList(remoteStaff);
+      // Merge with any local staff created offline not yet uploaded
+      const localStaff = getStaffList();
+      const mergedStaff = [...remoteStaff];
+      localStaff.forEach((ls) => {
+        const exists = mergedStaff.some(
+          (rs) =>
+            rs.id === ls.id ||
+            rs.employeeId.trim().toLowerCase() === ls.employeeId.trim().toLowerCase()
+        );
+        if (!exists) {
+          mergedStaff.push(ls);
+          saveStaffToFirebase(ls).catch(() => {});
+        }
+      });
+      mergedStaff.sort((a, b) => a.employeeId.localeCompare(b.employeeId));
+      saveStaffList(mergedStaff);
+    }
+
+    // 4. Price Hub (Products, Suppliers, Quotations)
+    try {
+      const ppSnap = await getDocs(collection(db, 'priceProducts'));
+      const remotePriceProducts: PriceProduct[] = [];
+      ppSnap.forEach((s) => {
+        const d = s.data() as PriceProduct;
+        if (d && d.id && d.name) remotePriceProducts.push(normalizePriceProduct(d));
+      });
+      if (remotePriceProducts.length > 0) savePriceProducts(remotePriceProducts);
+
+      const supSnap = await getDocs(collection(db, 'suppliers'));
+      const remoteSuppliers: Supplier[] = [];
+      supSnap.forEach((s) => {
+        const d = s.data() as Supplier;
+        if (d && d.id && d.name) remoteSuppliers.push(normalizeSupplier(d));
+      });
+      if (remoteSuppliers.length > 0) saveSuppliers(remoteSuppliers);
+
+      const quoteSnap = await getDocs(collection(db, 'supplierQuotations'));
+      const remoteQuotes: SupplierQuotation[] = [];
+      quoteSnap.forEach((s) => {
+        const d = s.data() as SupplierQuotation;
+        if (d && d.id) remoteQuotes.push(normalizeQuotation(d));
+      });
+      if (remoteQuotes.length > 0) saveQuotations(remoteQuotes);
+    } catch (phErr) {
+      console.warn('Pull Price Hub notice:', phErr);
     }
 
     const now = new Date().toLocaleString('vi-VN');
@@ -369,11 +496,11 @@ export async function deleteOrderFromFirebase(orderId: string): Promise<boolean>
 export async function saveOrderToFirebase(order: Order): Promise<boolean> {
   try {
     const cleanOrder = {
-      id: String(order.id),
-      orderCode: String(order.orderCode),
-      customerName: String(order.customerName),
-      customerPhone: String(order.customerPhone),
-      deliveryAddress: String(order.deliveryAddress || ''),
+      id: String(order.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+      orderCode: String(order.orderCode || `ORD-${Date.now()}`).slice(0, 64),
+      customerName: String(order.customerName || 'Khách lẻ').slice(0, 128),
+      customerPhone: String(order.customerPhone || '0000000000').slice(0, 32),
+      deliveryAddress: String(order.deliveryAddress || '').slice(0, 512),
       deliveryLat: typeof order.deliveryLat === 'number' ? order.deliveryLat : 0,
       deliveryLng: typeof order.deliveryLng === 'number' ? order.deliveryLng : 0,
       storeLat: typeof order.storeLat === 'number' ? order.storeLat : 10.7418,
@@ -383,11 +510,11 @@ export async function saveOrderToFirebase(order: Order): Promise<boolean> {
       departureAddress: String(order.departureAddress || ''),
       employeeId: String(order.employeeId || ''),
       employeeName: String(order.employeeName || ''),
-      totalAmount: Number(order.totalAmount || 0),
-      subtotal: Number(order.subtotal || order.totalAmount || 0),
-      shippingFee: Number(order.shippingFee || 0),
-      prepaidAmount: Number(order.prepaidAmount || 0),
-      remainingAmount: Number(order.remainingAmount || 0),
+      totalAmount: Math.max(0, Number(order.totalAmount || 0)),
+      subtotal: Math.max(0, Number(order.subtotal || order.totalAmount || 0)),
+      shippingFee: Math.max(0, Number(order.shippingFee || 0)),
+      prepaidAmount: Math.max(0, Number(order.prepaidAmount || 0)),
+      remainingAmount: Math.max(0, Number(order.remainingAmount || 0)),
       deliveryDate: String(order.deliveryDate || ''),
       deliveryTime: String(order.deliveryTime || ''),
       deliveryStaffId: String(order.deliveryStaffId || ''),
@@ -397,12 +524,12 @@ export async function saveOrderToFirebase(order: Order): Promise<boolean> {
       paymentStatus: order.paymentStatus || 'unpaid',
       paymentMethod: String(order.paymentMethod || 'cod'),
       status: order.status || 'pending',
-      notes: String(order.notes || ''),
+      notes: String(order.notes || '').slice(0, 1000),
       createdAt: String(order.createdAt || new Date().toISOString()),
       updatedAt: String(order.updatedAt || new Date().toISOString()),
-      items: Array.isArray(order.items) ? order.items : [],
-      deliveryLogs: Array.isArray(order.deliveryLogs) ? order.deliveryLogs : [],
-      paymentLogs: Array.isArray(order.paymentLogs) ? order.paymentLogs : [],
+      items: Array.isArray(order.items) ? JSON.parse(JSON.stringify(order.items)) : [],
+      deliveryLogs: Array.isArray(order.deliveryLogs) ? JSON.parse(JSON.stringify(order.deliveryLogs)) : [],
+      paymentLogs: Array.isArray(order.paymentLogs) ? JSON.parse(JSON.stringify(order.paymentLogs)) : [],
     };
     await setDoc(doc(db, 'orders', cleanOrder.id), cleanOrder);
     return true;
@@ -495,8 +622,51 @@ export async function deleteProductFromFirebase(productId: string): Promise<bool
 }
 
 /**
- * Initialize 2-way real-time listeners for orders, products, and trips
- * Whenever an order is created on phone, desktop receives snapshot and updates immediately!
+ * Direct real-time sync single staff to Firestore
+ */
+export async function saveStaffToFirebase(staff: Staff): Promise<boolean> {
+  try {
+    const validRole =
+      staff.role === 'Admin' || staff.role === 'Sales' || staff.role === 'Delivery'
+        ? staff.role
+        : 'Sales';
+    const cleanId = String(staff.id || `staff-${Date.now()}`)
+      .replace(/[^a-zA-Z0-9_-]/g, '_')
+      .slice(0, 128);
+    const cleanStaff = {
+      id: cleanId,
+      employeeId: String(staff.employeeId || 'NV').trim().slice(0, 64),
+      employeeName: String(staff.employeeName || 'Nhân viên').trim().slice(0, 128),
+      role: validRole,
+      email: String(staff.email || ''),
+      phone: String(staff.phone || '').slice(0, 32),
+      avatar: String(staff.avatar || ''),
+    };
+    await setDoc(doc(db, 'staff', cleanStaff.id), cleanStaff);
+    return true;
+  } catch (err) {
+    console.warn('Could not sync staff to Firebase:', err);
+    return false;
+  }
+}
+
+/**
+ * Delete staff from Firestore
+ */
+export async function deleteStaffFromFirebase(staffId: string): Promise<boolean> {
+  try {
+    if (!/^[a-zA-Z0-9_-]+$/.test(staffId)) return false;
+    await deleteDoc(doc(db, 'staff', staffId));
+    return true;
+  } catch (err) {
+    console.warn('Could not delete staff from Firestore:', err);
+    return false;
+  }
+}
+
+/**
+ * Initialize 2-way real-time listeners for orders, products, trips, staff, and Price Hub
+ * Whenever data changes on phone or another browser/app, desktop receives snapshot and updates immediately!
  */
 let realtimeUnsubscribes: Array<() => void> = [];
 
@@ -528,6 +698,7 @@ export function initRealtimeFirestoreSync(onDataChange?: () => void) {
         syncStatus.totalSyncedOrders = remoteOrders.length;
         syncStatus.lastSyncedAt = new Date().toLocaleTimeString('vi-VN');
         notifySyncStatus();
+        notifyListeners();
         if (onDataChange) onDataChange();
       }
     }, (err) => {
@@ -546,6 +717,7 @@ export function initRealtimeFirestoreSync(onDataChange?: () => void) {
       });
       if (remoteProducts.length > 0) {
         localStorage.setItem('ordermanager_products_v5', JSON.stringify(remoteProducts));
+        notifyListeners();
         if (onDataChange) onDataChange();
       }
     }, (err) => {
@@ -564,27 +736,75 @@ export function initRealtimeFirestoreSync(onDataChange?: () => void) {
       });
       if (remoteTrips.length > 0) {
         localStorage.setItem('ordermanager_delivery_trips_v5', JSON.stringify(remoteTrips));
+        notifyListeners();
         if (onDataChange) onDataChange();
       }
     }, (err) => {
       console.warn('Realtime Trips sync listener notice:', err);
     });
 
-    realtimeUnsubscribes = [unsubOrders, unsubProducts, unsubTrips];
+    // 4. Staff Listener (Real-time sync across web, PWA & mobile)
+    let isFirstStaffSnapshot = true;
+    const unsubStaff = onSnapshot(collection(db, 'staff'), (snapshot) => {
+      const remoteStaff: Staff[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as Staff;
+        if (data && data.id && data.employeeId && data.employeeName) {
+          remoteStaff.push(data);
+        }
+      });
 
-    // 4. Price Hub Listeners (Price Products, Suppliers, Quotations)
+      if (isFirstStaffSnapshot) {
+        isFirstStaffSnapshot = false;
+        const localStaff = getStaffList();
+        if (remoteStaff.length === 0) {
+          // Seed Firestore with local staff if collection is empty
+          localStaff.forEach((ls) => saveStaffToFirebase(ls).catch(() => {}));
+          return;
+        }
+        // Merge any custom staff created locally that isn't on Firestore yet
+        const merged = [...remoteStaff];
+        localStaff.forEach((ls) => {
+          const exists = merged.some(
+            (rs) =>
+              rs.id === ls.id ||
+              rs.employeeId.trim().toLowerCase() === ls.employeeId.trim().toLowerCase()
+          );
+          if (!exists) {
+            merged.push(ls);
+            saveStaffToFirebase(ls).catch(() => {});
+          }
+        });
+        merged.sort((a, b) => a.employeeId.localeCompare(b.employeeId));
+        localStorage.setItem('ordermanager_staff_v5', JSON.stringify(merged));
+        notifyListeners();
+        if (onDataChange) onDataChange();
+      } else if (remoteStaff.length > 0) {
+        remoteStaff.sort((a, b) => a.employeeId.localeCompare(b.employeeId));
+        localStorage.setItem('ordermanager_staff_v5', JSON.stringify(remoteStaff));
+        notifyListeners();
+        if (onDataChange) onDataChange();
+      }
+    }, (err) => {
+      console.warn('Realtime Staff sync listener notice:', err);
+    });
+
+    realtimeUnsubscribes = [unsubOrders, unsubProducts, unsubTrips, unsubStaff];
+
+    // 5. Price Hub Listeners (Price Products, Suppliers, Quotations)
     try {
       const unsubPriceProds = onSnapshot(
         collection(db, 'priceProducts'),
         (snapshot) => {
           if (snapshot.empty) return;
-          const remote: any[] = [];
+          const remote: PriceProduct[] = [];
           snapshot.forEach((snap) => {
-            const d = snap.data();
-            if (d && d.id && d.name) remote.push(d);
+            const d = snap.data() as PriceProduct;
+            if (d && d.id && d.name) remote.push(normalizePriceProduct(d));
           });
           if (remote.length > 0) {
-            localStorage.setItem('kdt89_price_products', JSON.stringify(remote));
+            localStorage.setItem(PRICE_HUB_KEYS.PRODUCTS, JSON.stringify(remote));
+            notifyPriceHubListeners();
             if (onDataChange) onDataChange();
           }
         },
@@ -597,13 +817,15 @@ export function initRealtimeFirestoreSync(onDataChange?: () => void) {
         collection(db, 'suppliers'),
         (snapshot) => {
           if (snapshot.empty) return;
-          const remote: any[] = [];
+          const remote: Supplier[] = [];
           snapshot.forEach((snap) => {
-            const d = snap.data();
-            if (d && d.id && d.name) remote.push(d);
+            const d = snap.data() as Supplier;
+            if (d && d.id && d.name) remote.push(normalizeSupplier(d));
           });
           if (remote.length > 0) {
-            localStorage.setItem('kdt89_price_suppliers', JSON.stringify(remote));
+            localStorage.setItem(PRICE_HUB_KEYS.SUPPLIERS, JSON.stringify(remote));
+            notifyPriceHubListeners();
+            notifyListeners();
             if (onDataChange) onDataChange();
           }
         },
@@ -616,13 +838,14 @@ export function initRealtimeFirestoreSync(onDataChange?: () => void) {
         collection(db, 'supplierQuotations'),
         (snapshot) => {
           if (snapshot.empty) return;
-          const remote: any[] = [];
+          const remote: SupplierQuotation[] = [];
           snapshot.forEach((snap) => {
-            const d = snap.data();
-            if (d && d.id && d.quotationCode) remote.push(d);
+            const d = snap.data() as SupplierQuotation;
+            if (d && d.id) remote.push(normalizeQuotation(d));
           });
           if (remote.length > 0) {
-            localStorage.setItem('kdt89_price_quotations', JSON.stringify(remote));
+            localStorage.setItem(PRICE_HUB_KEYS.QUOTATIONS, JSON.stringify(remote));
+            notifyPriceHubListeners();
             if (onDataChange) onDataChange();
           }
         },

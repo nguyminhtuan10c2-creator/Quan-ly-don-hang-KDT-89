@@ -90,7 +90,7 @@ export const PriceHubFastSearch: React.FC<PriceHubFastSearchProps> = ({
 
   const openQuickCalculator = (res: typeof searchResults[0]) => {
     if (!res.bestSupplier || !res.bestQuote) return;
-    const baseNet = res.bestQuote.netPrice;
+    const baseNet = res.bestQuote.netPrice ?? res.bestQuote.netPricePerUnit ?? 0;
     setCalcItem({
       product: res.product,
       bestSupplier: res.bestSupplier,
@@ -116,7 +116,7 @@ export const PriceHubFastSearch: React.FC<PriceHubFastSearchProps> = ({
   const handleCopyCustomerQuote = (res: typeof searchResults[0]) => {
     if (!res.bestQuote || !res.bestSupplier) return;
     const p = res.product;
-    const net = res.bestQuote.netPrice;
+    const net = res.bestQuote.netPrice ?? res.bestQuote.netPricePerUnit ?? 0;
     const defaultSelling = Math.round(net * 1.15); // 15% margin
     const text = `KDT-89 BÁO GIÁ SẢN PHẨM:
 - Tên SP: ${p.name}
@@ -126,8 +126,8 @@ export const PriceHubFastSearch: React.FC<PriceHubFastSearchProps> = ({
 - Tình trạng: ${
       res.bestQuote.stockStatus === 'in_stock'
         ? 'Sẵn hàng tại kho'
-        : res.bestQuote.stockStatus === 'pre_order'
-        ? `Đặt hàng (${res.bestQuote.leadTimeDays || 3} ngày)`
+        : res.bestQuote.stockStatus === 'pre_order' || res.bestQuote.stockStatus === 'order'
+        ? `Đặt hàng (${res.bestQuote.leadTimeDays ?? res.bestQuote.deliveryDays ?? 3} ngày)`
         : 'Liên hệ xác nhận'
     }
 - Bảo hành: 12 tháng chính hãng
@@ -146,7 +146,7 @@ Hotline / Zalo: 0987.654.321`;
     const text = `KDT-89 BÁO GIÁ KHÁCH HÀNG:
 - Sản phẩm: ${p.name}
 - Model / Part: ${p.model || 'Tiêu chuẩn'}
-- Thương hiệu: ${p.brand || 'Chính hãng'} - Quy cách: ${p.specification || p.unit}
+- Thương hiệu: ${p.brand || 'Chính hãng'} - Quy cách: ${p.specification || p.specifications || p.unit}
 - Đơn giá: ${formatVNDCurrency(computedSellPrice)} / ${p.unit}${finalVatText}
 - Tình trạng: ${
       calcItem.stockStatus === 'in_stock' ? 'Hàng có sẵn' : 'Đặt hàng nhanh'
@@ -298,7 +298,7 @@ Vui lòng liên hệ KDT-89 để chốt đơn ngay!`;
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap mb-1">
                         <span className="text-[10px] font-mono font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
-                          {p.code}
+                          {p.code || p.internalCode}
                         </span>
                         {p.brand && (
                           <span className="text-[10px] font-bold bg-blue-50 text-blue-700 px-2 py-0.5 rounded">
@@ -332,9 +332,9 @@ Vui lòng liên hệ KDT-89 để chốt đơn ngay!`;
                     )}
                   </div>
 
-                  {p.specification && (
+                  {(p.specification || p.specifications) && (
                     <p className="text-xs text-slate-500 mb-3 line-clamp-1 italic">
-                      Quy cách: {p.specification}
+                      Quy cách: {p.specification || p.specifications}
                     </p>
                   )}
 
@@ -348,7 +348,7 @@ Vui lòng liên hệ KDT-89 để chốt đơn ngay!`;
                             Giá Net tốt nhất:
                           </span>
                           <span className="text-lg font-black text-emerald-600">
-                            {formatVNDCurrency(bestQuote.netPrice)}
+                            {formatVNDCurrency(bestQuote.netPrice ?? bestQuote.netPricePerUnit)}
                           </span>
                         </div>
 
@@ -369,15 +369,15 @@ Vui lòng liên hệ KDT-89 để chốt đơn ngay!`;
                               className={`font-semibold ${
                                 bestQuote.stockStatus === 'in_stock'
                                   ? 'text-emerald-700'
-                                  : bestQuote.stockStatus === 'pre_order'
+                                  : bestQuote.stockStatus === 'pre_order' || bestQuote.stockStatus === 'order'
                                   ? 'text-amber-700'
                                   : 'text-rose-700'
                               }`}
                             >
                               {bestQuote.stockStatus === 'in_stock'
                                 ? '✓ Có sẵn'
-                                : bestQuote.stockStatus === 'pre_order'
-                                ? `Đặt hàng (${bestQuote.leadTimeDays || 3}d)`
+                                : bestQuote.stockStatus === 'pre_order' || bestQuote.stockStatus === 'order'
+                                ? `Đặt hàng (${bestQuote.leadTimeDays ?? bestQuote.deliveryDays ?? 3}d)`
                                 : 'Hết hàng'}
                             </span>
                           </div>
@@ -490,7 +490,7 @@ Vui lòng liên hệ KDT-89 để chốt đơn ngay!`;
                 <h4 className="text-base font-bold text-slate-900">{calcItem.product.name}</h4>
                 <div className="flex items-center gap-2 mt-1 text-xs text-slate-600">
                   <span className="bg-slate-100 px-2 py-0.5 rounded font-mono font-bold">
-                    {calcItem.product.code}
+                    {calcItem.product.code || calcItem.product.internalCode}
                   </span>
                   <span>Model: {calcItem.product.model || 'N/A'}</span>
                   <span>ĐVT: {calcItem.product.unit}</span>

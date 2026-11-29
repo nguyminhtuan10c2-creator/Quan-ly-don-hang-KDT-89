@@ -13,6 +13,7 @@ import {
   Coins,
   ShieldCheck,
   ChevronRight,
+  ChevronLeft,
 } from 'lucide-react';
 import {
   PriceProduct,
@@ -24,7 +25,9 @@ import {
   getPriceProducts,
   getSuppliers,
   getSupplierQuotations,
+  subscribeToPriceHub,
 } from '../../services/priceHubService';
+import { subscribeToStorage } from '../../services/storageService';
 
 import { PriceHubDashboard } from './PriceHubDashboard';
 import { PriceHubFastSearch } from './PriceHubFastSearch';
@@ -39,6 +42,7 @@ interface KdtPriceHubProps {
   inventoryProducts: Product[];
   onNavigateToInventory?: () => void;
   onNavigateToCreateOrder?: (productName?: string) => void;
+  onNavigateBack?: () => void;
 }
 
 export type PriceHubSubTab =
@@ -55,6 +59,7 @@ export const KdtPriceHub: React.FC<KdtPriceHubProps> = ({
   inventoryProducts,
   onNavigateToInventory,
   onNavigateToCreateOrder,
+  onNavigateBack,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<PriceHubSubTab>('fast-search');
 
@@ -75,6 +80,12 @@ export const KdtPriceHub: React.FC<KdtPriceHubProps> = ({
 
   useEffect(() => {
     refreshAllData();
+    const unsubPH = subscribeToPriceHub(refreshAllData);
+    const unsubStorage = subscribeToStorage(refreshAllData);
+    return () => {
+      unsubPH();
+      unsubStorage();
+    };
   }, []);
 
   // Subtabs configuration
@@ -197,6 +208,17 @@ export const KdtPriceHub: React.FC<KdtPriceHubProps> = ({
           </div>
 
           <div className="flex items-center gap-2 self-start md:self-center">
+            {onNavigateBack && (
+              <button
+                type="button"
+                onClick={onNavigateBack}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-bold rounded-xl transition-all cursor-pointer active:scale-95 shadow-xs"
+                title="Quay lại trang trước"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Quay lại</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={refreshAllData}
@@ -269,10 +291,17 @@ export const KdtPriceHub: React.FC<KdtPriceHubProps> = ({
             products={priceProducts}
             suppliers={suppliers}
             quotations={quotations}
-            onNavigateToProducts={() => setActiveSubTab('products')}
-            onNavigateToSuppliers={() => setActiveSubTab('suppliers')}
-            onNavigateToComparison={handleNavigateToComparison}
-            onNavigateToNewQuote={handleNavigateToNewQuote}
+            onNavigateTab={(tab, targetId) => {
+              if (tab === 'new-quote') {
+                handleNavigateToNewQuote(targetId);
+                return;
+              }
+              if (tab === 'comparison' && targetId) {
+                setTargetProductId(targetId);
+              }
+              setActiveSubTab(tab as PriceHubSubTab);
+            }}
+            onSelectProductForCompare={(prodId) => setTargetProductId(prodId)}
           />
         )}
 

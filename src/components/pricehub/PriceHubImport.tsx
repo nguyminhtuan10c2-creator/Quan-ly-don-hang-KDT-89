@@ -23,6 +23,7 @@ import {
   executeQuotationImport,
   formatVNDCurrency,
 } from '../../services/priceHubService';
+import { getActiveStaff } from '../../services/storageService';
 
 interface PriceHubImportProps {
   products: PriceProduct[];
@@ -42,10 +43,18 @@ export const PriceHubImport: React.FC<PriceHubImportProps> = ({
   const [isParsing, setIsParsing] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
+  const activeStaffName = getActiveStaff()?.employeeName || 'Sale KDT';
+
   // Supplier & Date metadata for the import
   const [supplierId, setSupplierId] = useState('');
   const [quoteDate, setQuoteDate] = useState(new Date().toISOString().split('T')[0]);
-  const [createdBy, setCreatedBy] = useState('Sale KDT');
+  const [createdBy, setCreatedBy] = useState(activeStaffName);
+
+  // Inline feedback banner
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: 'error' | 'success';
+    message: string;
+  } | null>(null);
 
   // Preview data
   const [previewRows, setPreviewRows] = useState<QuotationImportPreviewRow[]>([]);
@@ -133,27 +142,37 @@ export const PriceHubImport: React.FC<PriceHubImportProps> = ({
   };
 
   const handleExecuteImport = () => {
+    setFeedbackBanner(null);
+
     if (!supplierId) {
-      alert('Vui lòng chọn Nhà cung cấp của file báo giá này!');
+      setFeedbackBanner({ type: 'error', message: 'Vui lòng chọn Nhà cung cấp của file báo giá này!' });
       return;
     }
 
     if (previewRows.length === 0) {
-      alert('Không có dữ liệu hợp lệ để import!');
+      setFeedbackBanner({ type: 'error', message: 'Không có dữ liệu hợp lệ để import!' });
       return;
     }
 
     const validRows = previewRows.filter((r) => !r.hasError && (r.quotedPrice || 0) > 0);
     if (validRows.length === 0) {
-      alert('Tất cả các dòng đều bị lỗi hoặc không có đơn giá hợp lệ!');
+      setFeedbackBanner({
+        type: 'error',
+        message: 'Tất cả các dòng đều bị lỗi hoặc không có đơn giá hợp lệ!',
+      });
       return;
     }
 
     const selectedSupplier = suppliers.find((s) => s.id === supplierId);
     if (!selectedSupplier) {
-      alert('Không tìm thấy nhà cung cấp đã chọn!');
+      setFeedbackBanner({ type: 'error', message: 'Không tìm thấy nhà cung cấp đã chọn!' });
       return;
     }
+
+    const parsedDate = quoteDate ? new Date(quoteDate) : new Date();
+    const safeQuoteDate = isNaN(parsedDate.getTime())
+      ? new Date().toISOString()
+      : parsedDate.toISOString();
 
     const result = executeQuotationImport(
       {
@@ -161,17 +180,18 @@ export const PriceHubImport: React.FC<PriceHubImportProps> = ({
         fileSize: selectedFile?.size || 0,
         detectedSupplierId: selectedSupplier.id,
         supplierId: selectedSupplier.id,
-        quoteDate: new Date(quoteDate).toISOString(),
+        quoteDate: safeQuoteDate,
         rows: previewRows,
       },
       products,
       suppliers,
-      createdBy
+      createdBy.trim() || activeStaffName
     );
 
-    alert(
-      `Đã import thành công!\n- ${result.createdProductsCount} sản phẩm hỏi giá mới đã tạo\n- 1 đợt báo giá chính thức với ${result.quotation.items.length} món được lưu.`
-    );
+    setFeedbackBanner({
+      type: 'success',
+      message: `Đã import thành công ${result.createdProductsCount} sản phẩm mới và 1 đợt báo giá gồm ${result.quotation.items.length} món!`,
+    });
 
     onRefresh();
     onSuccess(result.quotation.id);
@@ -220,6 +240,25 @@ Dây curoa Bando B-52,B-52,Bando,Sợi,65000,8,Bản B,Có sẵn`;
           Tải file mẫu Excel / CSV
         </button>
       </div>
+
+      {feedbackBanner && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 ${
+            feedbackBanner.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+          }`}
+        >
+          <span>{feedbackBanner.message}</span>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="text-xs font-black px-2 py-0.5 cursor-pointer"
+          >
+            Đóng
+          </button>
+        </div>
+      )}
 
       {/* Upload Zone */}
       <div className="bg-white rounded-2xl p-6 border-2 border-dashed border-slate-300 hover:border-blue-500 transition-colors text-center shadow-sm">
@@ -407,7 +446,7 @@ Dây curoa Bando B-52,B-52,Bando,Sợi,65000,8,Bản B,Có sẵn`;
                           <option value="">+ Tạo mới: "{row.rawProductName}"</option>
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
-                              [{p.code}] {p.name} {p.model ? `(${p.model})` : ''}
+                              [{p.code || p.internalCode}] {p.name} {p.model ? `(${p.model})` : ''}
                             </option>
                           ))}
                         </select>

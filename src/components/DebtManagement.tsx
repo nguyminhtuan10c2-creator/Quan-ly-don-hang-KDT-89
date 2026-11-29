@@ -25,8 +25,22 @@ import {
   Receipt,
   Layers,
   History,
+  Users,
+  PlusCircle,
+  Eye,
+  ArrowDownRight,
+  Share2,
+  Banknote,
+  CheckCircle,
+  ImagePlus,
+  Trash2,
+  ZoomIn,
+  FileCheck2,
+  Smartphone,
+  Loader2,
+  Paperclip,
 } from 'lucide-react';
-import { Order, Staff, StoreInfo, PaymentLog } from '../types';
+import { Order, Staff, StoreInfo, PaymentLog, CustomerDebtSummary, CustomerPaymentRecord } from '../types';
 import {
   formatVND,
   formatDateVI,
@@ -39,7 +53,13 @@ import {
   exportDebtListAsCsv,
   getStoreInfo,
   getStaff,
+  getCustomerDebtSummaries,
+  recordCustomerDebtPayment,
+  getCustomerPayments,
+  exportCustomerDebtStatementAsText,
+  exportCustomerDebtListAsCsv,
 } from '../services/storageService';
+import { compressImageFile, formatFileSize } from '../services/imageCompression';
 
 interface DebtManagementProps {
   orders: Order[];
@@ -71,6 +91,10 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
   const [paymentNote, setPaymentNote] = useState<string>('');
   const [paymentReceivedBy, setPaymentReceivedBy] = useState<string>('Kế toán bán hàng');
   const [paymentReceiptCode, setPaymentReceiptCode] = useState<string>('');
+  const [paymentTxCode, setPaymentTxCode] = useState<string>('');
+  const [paymentBankNotice, setPaymentBankNotice] = useState<string>('');
+  const [paymentProofImages, setPaymentProofImages] = useState<Array<{ dataUrl: string; sizeText: string }>>([]);
+  const [isCompressingOrderProof, setIsCompressingOrderProof] = useState<boolean>(false);
 
   // Reminder Modal
   const [reminderOrder, setReminderOrder] = useState<Order | null>(null);
@@ -206,10 +230,13 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
     setPaymentModalOrder(order);
     const remaining = order.remainingAmount || Math.max(0, order.totalAmount - (order.prepaidAmount || 0));
     setPaymentAmount(remaining);
-    setPaymentMethod('cash');
+    setPaymentMethod('bank_transfer');
     setPaymentNote(`Thu hồi nợ đơn hàng ${order.orderCode}`);
     setPaymentReceivedBy('Kế toán bán hàng');
     setPaymentReceiptCode(`PT-${order.orderCode.replace(/[^0-9A-Z]/g, '')}-${Date.now().toString().slice(-4)}`);
+    setPaymentTxCode('');
+    setPaymentBankNotice('');
+    setPaymentProofImages([]);
   };
 
   // Submit payment
@@ -228,6 +255,9 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
       note: paymentNote,
       receivedBy: paymentReceivedBy,
       receiptCode: paymentReceiptCode,
+      bankTransactionCode: paymentTxCode.trim() || undefined,
+      bankTransferNotice: paymentBankNotice.trim() || undefined,
+      bankProofImages: paymentProofImages.length > 0 ? paymentProofImages.map((i) => i.dataUrl) : undefined,
     });
 
     if (updated) {
@@ -280,6 +310,253 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
     setTimeout(() => setCopiedReminder(false), 2000);
   };
 
+  // --- CUSTOMER DEBT (SỔ NỢ THEO KHÁCH HÀNG & THU NỢ LẮC NHẮC) ---
+  const [viewMode, setViewMode] = useState<'by_customer' | 'by_order'>('by_customer');
+  const [customerFilter, setCustomerFilter] = useState<'with_debt' | 'all' | 'overdue' | 'settled'>('with_debt');
+  const [customerSearch, setCustomerSearch] = useState<string>('');
+  const [customerSort, setCustomerSort] = useState<'debt_desc' | 'due_date_asc' | 'orders_desc' | 'name_asc'>('debt_desc');
+
+  // Customer Payment Modal
+  const [customerPaymentModalOpen, setCustomerPaymentModalOpen] = useState<boolean>(false);
+  const [selectedCustomerForPayment, setSelectedCustomerForPayment] = useState<CustomerDebtSummary | null>(null);
+  const [customerPaymentAmount, setCustomerPaymentAmount] = useState<number>(0);
+  const [customerPaymentMethod, setCustomerPaymentMethod] = useState<'bank_transfer' | 'cash' | 'card' | 'momo_vnpay'>('bank_transfer');
+  const [customerPaymentNote, setCustomerPaymentNote] = useState<string>('');
+  const [customerPaymentReceivedBy, setCustomerPaymentReceivedBy] = useState<string>('Kế toán bán hàng');
+  const [customerPaymentDate, setCustomerPaymentDate] = useState<string>(todayStr);
+  const [customerPaymentReceiptCode, setCustomerPaymentReceiptCode] = useState<string>('');
+  const [custTxCode, setCustTxCode] = useState<string>('');
+  const [custBankNotice, setCustBankNotice] = useState<string>('');
+  const [custProofImages, setCustProofImages] = useState<Array<{ dataUrl: string; sizeText: string }>>([]);
+  const [isCompressingCustProof, setIsCompressingCustProof] = useState<boolean>(false);
+  const [customerPaymentSuccess, setCustomerPaymentSuccess] = useState<string | null>(null);
+  const [previewProofImage, setPreviewProofImage] = useState<string | null>(null);
+
+  // Customer Detail Modal
+  const [selectedCustomerDetail, setSelectedCustomerDetail] = useState<CustomerDebtSummary | null>(null);
+  const [customerDetailTab, setCustomerDetailTab] = useState<'payments' | 'orders'>('payments');
+  const [copiedZaloId, setCopiedZaloId] = useState<string | null>(null);
+
+  // Computed Customer summaries
+  const customerSummaries = useMemo(() => {
+    return getCustomerDebtSummaries(orders);
+  }, [orders]);
+
+  // Customer stats
+  const customerStats = useMemo(() => {
+    let totalDebt = 0;
+    let customersWithDebt = 0;
+    let overdueAmount = 0;
+    let overdueCustomers = 0;
+    let totalCollected = 0;
+    let fullySettledCount = 0;
+
+    customerSummaries.forEach((c) => {
+      totalDebt += c.totalRemainingDebt;
+      totalCollected += c.totalPaid;
+      if (c.totalRemainingDebt > 0) {
+        customersWithDebt++;
+        if (c.isOverdue) {
+          overdueAmount += c.overdueAmount;
+          overdueCustomers++;
+        }
+      } else {
+        fullySettledCount++;
+      }
+    });
+
+    return {
+      totalDebt,
+      customersWithDebt,
+      overdueAmount,
+      overdueCustomers,
+      totalCollected,
+      fullySettledCount,
+      totalCustomers: customerSummaries.length,
+    };
+  }, [customerSummaries]);
+
+  // Filtered & sorted customers
+  const filteredCustomers = useMemo(() => {
+    return customerSummaries
+      .filter((c) => {
+        if (customerFilter === 'with_debt' && c.totalRemainingDebt <= 0) return false;
+        if (customerFilter === 'overdue' && !c.isOverdue) return false;
+        if (customerFilter === 'settled' && c.totalRemainingDebt > 0) return false;
+
+        if (customerSearch.trim()) {
+          const q = customerSearch.toLowerCase();
+          const matchName = (c.customerName || '').toLowerCase().includes(q);
+          const matchPhone = (c.customerPhone || '').includes(q);
+          const matchAddr = (c.customerAddress || '').toLowerCase().includes(q);
+          if (!matchName && !matchPhone && !matchAddr) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (customerSort === 'debt_desc') {
+          return b.totalRemainingDebt - a.totalRemainingDebt;
+        } else if (customerSort === 'due_date_asc') {
+          const dueA = a.earliestDueDate || '9999-99-99';
+          const dueB = b.earliestDueDate || '9999-99-99';
+          return dueA.localeCompare(dueB);
+        } else if (customerSort === 'orders_desc') {
+          return b.totalOrdersCount - a.totalOrdersCount;
+        } else {
+          return a.customerName.localeCompare(b.customerName);
+        }
+      });
+  }, [customerSummaries, customerFilter, customerSearch, customerSort]);
+
+  // FIFO Allocation preview for Customer Payment Modal
+  const customerPaymentAllocationPreview = useMemo(() => {
+    if (!selectedCustomerForPayment || customerPaymentAmount <= 0) return [];
+    let unallocated = customerPaymentAmount;
+    const unpaid = selectedCustomerForPayment.orders.filter((o) => (o.remainingAmount || 0) > 0);
+    return unpaid.map((order) => {
+      const remaining = order.remainingAmount || 0;
+      const payForThis = Math.min(unallocated, remaining);
+      unallocated -= payForThis;
+      return {
+        order,
+        allocated: payForThis,
+        remainingAfter: remaining - payForThis,
+      };
+    });
+  }, [selectedCustomerForPayment, customerPaymentAmount]);
+
+  const customerPaymentExcess = useMemo(() => {
+    if (!selectedCustomerForPayment || customerPaymentAmount <= 0) return 0;
+    return Math.max(0, customerPaymentAmount - selectedCustomerForPayment.totalRemainingDebt);
+  }, [selectedCustomerForPayment, customerPaymentAmount]);
+
+  // Open Customer Payment Modal
+  const handleOpenCustomerPayment = (customer?: CustomerDebtSummary) => {
+    const target = customer || filteredCustomers.find((c) => c.totalRemainingDebt > 0) || customerSummaries[0] || null;
+    setSelectedCustomerForPayment(target);
+    if (target) {
+      const rem = target.totalRemainingDebt;
+      setCustomerPaymentAmount(rem > 0 ? rem : 5000000);
+      setCustomerPaymentNote(`Khách hàng ${target.customerName} thanh toán công nợ`);
+      const sanitizedPhone = (target.customerPhone || 'KH').replace(/[^0-9]/g, '').slice(-4);
+      setCustomerPaymentReceiptCode(`PT-KH${sanitizedPhone}-${Date.now().toString().slice(-4)}`);
+    } else {
+      setCustomerPaymentAmount(5000000);
+      setCustomerPaymentNote('Thanh toán công nợ khách hàng');
+      setCustomerPaymentReceiptCode(`PT-KH-${Date.now().toString().slice(-4)}`);
+    }
+    setCustomerPaymentDate(todayStr);
+    setCustomerPaymentMethod('bank_transfer');
+    setCustomerPaymentReceivedBy('Kế toán bán hàng');
+    setCustTxCode('');
+    setCustBankNotice('');
+    setCustProofImages([]);
+    setCustomerPaymentSuccess(null);
+    setCustomerPaymentModalOpen(true);
+  };
+
+  // Compress & attach proof images (max 3 per receipt)
+  const handleAttachProofFiles = async (files: FileList | File[] | null, target: 'order' | 'customer') => {
+    if (!files || files.length === 0) return;
+    const fileArr = Array.from(files).filter((f) => f.type.startsWith('image/'));
+    if (fileArr.length === 0) return;
+
+    const currentList = target === 'order' ? paymentProofImages : custProofImages;
+    const remainingSlots = 3 - currentList.length;
+    if (remainingSlots <= 0) return;
+
+    const selected = fileArr.slice(0, remainingSlots);
+    if (target === 'order') setIsCompressingOrderProof(true);
+    else setIsCompressingCustProof(true);
+
+    try {
+      const compressedItems: Array<{ dataUrl: string; sizeText: string }> = [];
+      for (const file of selected) {
+        const res = await compressImageFile(file, 1000, 1000, 0.72);
+        compressedItems.push({
+          dataUrl: res.dataUrl,
+          sizeText: `${formatFileSize(res.compressedSize)} (giảm ${res.compressionRatio}%)`,
+        });
+      }
+
+      if (target === 'order') {
+        setPaymentProofImages((prev) => [...prev, ...compressedItems].slice(0, 3));
+      } else {
+        setCustProofImages((prev) => [...prev, ...compressedItems].slice(0, 3));
+      }
+    } catch (err) {
+      console.error('Lỗi nén ảnh chứng từ:', err);
+    } finally {
+      if (target === 'order') setIsCompressingOrderProof(false);
+      else setIsCompressingCustProof(false);
+    }
+  };
+
+  // Support Ctrl+V pasting screenshots directly into payment modal
+  const handlePasteProof = (e: React.ClipboardEvent, target: 'order' | 'customer') => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type.startsWith('image/')) {
+        const f = items[i].getAsFile();
+        if (f) imageFiles.push(f);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      handleAttachProofFiles(imageFiles, target);
+    }
+  };
+
+  // Submit Customer Payment
+  const handleConfirmCustomerPayment = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCustomerForPayment) return;
+    if (customerPaymentAmount <= 0) {
+      alert('Vui lòng nhập số tiền thanh toán lớn hơn 0!');
+      return;
+    }
+
+    const record = recordCustomerDebtPayment({
+      customerName: selectedCustomerForPayment.customerName,
+      customerPhone: selectedCustomerForPayment.customerPhone,
+      customerAddress: selectedCustomerForPayment.customerAddress,
+      amount: customerPaymentAmount,
+      paymentMethod: customerPaymentMethod,
+      receivedBy: customerPaymentReceivedBy,
+      note: customerPaymentNote,
+      date: customerPaymentDate || todayStr,
+      receiptCode: customerPaymentReceiptCode,
+      bankTransactionCode: custTxCode.trim() || undefined,
+      bankTransferNotice: custBankNotice.trim() || undefined,
+      bankProofImages: custProofImages.length > 0 ? custProofImages.map((i) => i.dataUrl) : undefined,
+    });
+
+    if (record) {
+      setCustomerPaymentSuccess(
+        `Đã ghi nhận thu ${formatVND(customerPaymentAmount)} từ khách hàng ${selectedCustomerForPayment.customerName}. Hệ thống đã tự động cấn trừ ${record.paymentRecord.settledOrdersCount} đơn hàng!`
+      );
+      setTimeout(() => {
+        setCustomerPaymentModalOpen(false);
+        setCustomerPaymentSuccess(null);
+        if (selectedCustomerDetail && selectedCustomerDetail.customerKey === selectedCustomerForPayment.customerKey) {
+          const updatedSummaries = getCustomerDebtSummaries(orders);
+          const updatedDetail = updatedSummaries.find((c) => c.customerKey === selectedCustomerDetail.customerKey);
+          if (updatedDetail) setSelectedCustomerDetail(updatedDetail);
+        }
+      }, 1500);
+    }
+  };
+
+  // Copy Zalo statement
+  const handleCopyZaloStatement = (customer: CustomerDebtSummary) => {
+    const text = exportCustomerDebtStatementAsText(customer, storeInfo);
+    navigator.clipboard.writeText(text);
+    setCopiedZaloId(customer.customerKey);
+    setTimeout(() => setCopiedZaloId(null), 2500);
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Top Banner */}
@@ -310,7 +587,13 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
           )}
 
           <button
-            onClick={() => exportDebtListAsCsv(filteredOrders)}
+            onClick={() => {
+              if (viewMode === 'by_customer') {
+                exportCustomerDebtListAsCsv(filteredCustomers);
+              } else {
+                exportDebtListAsCsv(filteredOrders);
+              }
+            }}
             className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center space-x-2 shadow-md shadow-emerald-600/20 transition-all"
             title="Xuất Sổ Công Nợ Excel CSV"
           >
@@ -328,8 +611,600 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
         </div>
       </div>
 
-      {/* KPI Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* View Mode Switcher */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs no-print">
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
+          <button
+            onClick={() => setViewMode('by_customer')}
+            className={`flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-2.5 rounded-lg text-xs font-black transition-all ${
+              viewMode === 'by_customer'
+                ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/25'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>SỔ NỢ THEO KHÁCH HÀNG</span>
+            {customerStats.customersWithDebt > 0 && (
+              <span
+                className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full ${
+                  viewMode === 'by_customer'
+                    ? 'bg-white/20 text-white'
+                    : 'bg-rose-100 text-rose-700'
+                }`}
+              >
+                {customerStats.customersWithDebt}
+              </span>
+            )}
+          </button>
+
+          <button
+            onClick={() => setViewMode('by_order')}
+            className={`flex-1 sm:flex-none flex items-center justify-center space-x-2 px-4 py-2.5 rounded-lg text-xs font-black transition-all ${
+              viewMode === 'by_order'
+                ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/25'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <Receipt className="w-4 h-4" />
+            <span>CHI TIẾT TỪNG ĐƠN & COD SHIPPER</span>
+          </button>
+        </div>
+
+        {viewMode === 'by_customer' && (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => handleOpenCustomerPayment()}
+              className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-4 py-2.5 rounded-xl flex items-center justify-center space-x-2 shadow-md shadow-emerald-600/25 transition-all hover:scale-[1.01] active:scale-[0.98]"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>+ Thu nợ khách hàng (Lắc nhắc / Gộp đơn)</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ============================================================ */}
+      {/* MODE 1: SỔ NỢ THEO KHÁCH HÀNG (CUSTOMER DEBT LEDGER)        */}
+      {/* ============================================================ */}
+      {viewMode === 'by_customer' && (
+        <div className="space-y-5 animate-in fade-in duration-150">
+          {/* Customer KPI Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Total Debt */}
+            <div
+              onClick={() => setCustomerFilter('with_debt')}
+              className={`p-5 rounded-2xl border transition-all cursor-pointer ${
+                customerFilter === 'with_debt'
+                  ? 'bg-blue-50/70 border-blue-400 shadow-sm'
+                  : 'bg-white border-slate-200 shadow-xs hover:border-slate-300'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Tổng dư nợ khách hàng
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center">
+                  <CreditCard className="w-4 h-4" />
+                </div>
+              </div>
+              <h3 className="text-2xl font-black text-slate-900 mt-2">
+                {formatVND(customerStats.totalDebt)}
+              </h3>
+              <p className="mt-2 text-xs font-bold text-blue-700">
+                {customerStats.customersWithDebt} khách hàng đang còn nợ
+              </p>
+            </div>
+
+            {/* Overdue Debt */}
+            <div
+              onClick={() => setCustomerFilter('overdue')}
+              className={`p-5 rounded-2xl border transition-all cursor-pointer ${
+                customerFilter === 'overdue'
+                  ? 'bg-rose-50 border-rose-400 shadow-sm'
+                  : 'bg-white border-slate-200 shadow-xs hover:border-rose-300'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-rose-700 uppercase tracking-wider flex items-center space-x-1">
+                  <span>Nợ quá hạn</span>
+                  {customerStats.overdueCustomers > 0 && (
+                    <span className="bg-rose-600 text-white text-[10px] px-1.5 py-0.2 rounded-full">
+                      {customerStats.overdueCustomers}
+                    </span>
+                  )}
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-rose-100 text-rose-700 flex items-center justify-center">
+                  <AlertTriangle className="w-4 h-4" />
+                </div>
+              </div>
+              <h3 className="text-2xl font-black text-rose-600 mt-2">
+                {formatVND(customerStats.overdueAmount)}
+              </h3>
+              <p className="mt-2 text-xs font-bold text-rose-600">
+                {customerStats.overdueCustomers > 0
+                  ? `${customerStats.overdueCustomers} khách quá hạn cần thu hồi ngay`
+                  : 'Không có nợ quá hạn'}
+              </p>
+            </div>
+
+            {/* Total Collected */}
+            <div
+              onClick={() => setCustomerFilter('settled')}
+              className={`p-5 rounded-2xl border transition-all cursor-pointer ${
+                customerFilter === 'settled'
+                  ? 'bg-emerald-50 border-emerald-400 shadow-sm'
+                  : 'bg-white border-slate-200 shadow-xs hover:border-emerald-300'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">
+                  Tổng đã thanh toán
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                  <CheckCircle2 className="w-4 h-4" />
+                </div>
+              </div>
+              <h3 className="text-2xl font-black text-emerald-600 mt-2">
+                {formatVND(customerStats.totalCollected)}
+              </h3>
+              <p className="mt-2 text-xs text-slate-500">
+                {customerStats.fullySettledCount} khách đã hết nợ 100%
+              </p>
+            </div>
+
+            {/* Total Customers */}
+            <div
+              onClick={() => setCustomerFilter('all')}
+              className={`p-5 rounded-2xl border transition-all cursor-pointer ${
+                customerFilter === 'all'
+                  ? 'bg-indigo-50 border-indigo-400 shadow-sm'
+                  : 'bg-white border-slate-200 shadow-xs hover:border-indigo-300'
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  Tổng số khách mua hàng
+                </span>
+                <div className="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center">
+                  <Users className="w-4 h-4" />
+                </div>
+              </div>
+              <h3 className="text-2xl font-black text-slate-900 mt-2">
+                {customerStats.totalCustomers} khách
+              </h3>
+              <p className="mt-2 text-xs text-slate-500">
+                Bao gồm cả khách nợ và đã tất toán
+              </p>
+            </div>
+          </div>
+
+          {/* Customer Filter & Search Bar */}
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4 no-print">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {[
+                  { id: 'with_debt', label: 'Đang có nợ', count: customerStats.customersWithDebt },
+                  { id: 'overdue', label: 'Nợ quá hạn', count: customerStats.overdueCustomers, isAlert: true },
+                  { id: 'settled', label: 'Đã hết nợ (0đ)', count: customerStats.fullySettledCount },
+                  { id: 'all', label: 'Tất cả khách hàng', count: customerStats.totalCustomers },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => setCustomerFilter(t.id as any)}
+                    className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center space-x-1.5 ${
+                      customerFilter === t.id
+                        ? t.isAlert
+                          ? 'bg-rose-600 text-white shadow-xs shadow-rose-500/20'
+                          : 'bg-blue-600 text-white shadow-xs shadow-blue-500/20'
+                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                    }`}
+                  >
+                    <span>{t.label}</span>
+                    <span
+                      className={`ml-1 text-[10px] font-extrabold px-1.5 py-0.2 rounded-full ${
+                        customerFilter === t.id
+                          ? 'bg-white/20 text-white'
+                          : t.isAlert
+                          ? 'bg-rose-200 text-rose-800'
+                          : 'bg-slate-200 text-slate-800'
+                      }`}
+                    >
+                      {t.count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="text-xs font-medium text-slate-500">
+                Hiển thị <span className="font-bold text-slate-800">{filteredCustomers.length}</span> khách hàng
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-8">
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  Tìm kiếm khách hàng
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Tìm theo tên khách hàng, số điện thoại, địa chỉ giao hàng..."
+                    value={customerSearch}
+                    onChange={(e) => setCustomerSearch(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs font-medium text-slate-800 focus:bg-white focus:ring-2 focus:ring-blue-500"
+                  />
+                  {customerSearch && (
+                    <button
+                      onClick={() => setCustomerSearch('')}
+                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="sm:col-span-4">
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
+                  Sắp xếp danh sách
+                </label>
+                <select
+                  value={customerSort}
+                  onChange={(e) => setCustomerSort(e.target.value as any)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:bg-white focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="debt_desc">Dư nợ còn lại nhiều nhất</option>
+                  <option value="due_date_asc">Hạn thanh toán sớm nhất</option>
+                  <option value="orders_desc">Tổng số đơn hàng nhiều nhất</option>
+                  <option value="name_asc">Tên khách hàng (A - Z)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Desktop Table & Mobile Cards */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 flex items-center space-x-2">
+                  <Users className="w-5 h-5 text-blue-600" />
+                  <span>Sổ Theo Dõi Công Nợ Khách Hàng ({filteredCustomers.length})</span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Theo dõi dư nợ tổng hợp, hỗ trợ khách chuyển tiền lắc nhắc 5tr, 10tr cấn trừ nhiều đơn hàng
+                </p>
+              </div>
+
+              <button
+                onClick={() => handleOpenCustomerPayment()}
+                className="no-print bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3.5 py-2 rounded-xl flex items-center space-x-1.5 shadow-xs transition-all"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>+ Lập phiếu thu nợ</span>
+              </button>
+            </div>
+
+            {/* Desktop Table (hidden on small mobile) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-600 text-[11px]">
+                    <th className="py-3 px-4">Khách hàng & Liên hệ</th>
+                    <th className="py-3 px-3 text-center">Số đơn</th>
+                    <th className="py-3 px-3 text-right">Tổng mua hàng</th>
+                    <th className="py-3 px-3 text-right">Đã thanh toán</th>
+                    <th className="py-3 px-4 text-right">Dư nợ còn lại</th>
+                    <th className="py-3 px-3 text-center">Hạn nợ</th>
+                    <th className="py-3 px-3">Lần nộp gần nhất</th>
+                    <th className="py-3 px-4 text-center no-print">Thao tác thu nợ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredCustomers.length > 0 ? (
+                    filteredCustomers.map((cust) => {
+                      const hasDebt = cust.totalRemainingDebt > 0;
+                      return (
+                        <tr
+                          key={cust.customerKey}
+                          className={`hover:bg-slate-50/80 transition-colors ${
+                            cust.isOverdue ? 'bg-rose-50/30' : ''
+                          }`}
+                        >
+                          <td className="py-3 px-4">
+                            <div className="font-extrabold text-slate-900 flex items-center space-x-1.5">
+                              <span>{cust.customerName}</span>
+                            </div>
+                            <div className="flex items-center space-x-2 mt-0.5">
+                              <a
+                                href={`tel:${cust.customerPhone}`}
+                                className="text-blue-600 hover:underline font-mono text-[11px] flex items-center space-x-1"
+                              >
+                                <Phone className="w-3 h-3 text-blue-500 inline" />
+                                <span>{cust.customerPhone}</span>
+                              </a>
+                            </div>
+                            {cust.customerAddress && (
+                              <p className="text-[10px] text-slate-400 truncate max-w-xs mt-0.5">
+                                {cust.customerAddress}
+                              </p>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 text-center">
+                            <span className="font-bold text-slate-800">
+                              {cust.totalOrdersCount} đơn
+                            </span>
+                            {cust.unpaidOrdersCount > 0 ? (
+                              <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-1.5 py-0.2 rounded block mt-0.5">
+                                {cust.unpaidOrdersCount} đơn nợ
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-emerald-600 block mt-0.5">
+                                Hết nợ
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 text-right font-medium text-slate-800">
+                            {formatVND(cust.totalOrderValue)}
+                          </td>
+
+                          <td className="py-3 px-3 text-right font-bold text-emerald-600">
+                            <div>{formatVND(cust.totalPaid)}</div>
+                            {cust.payments.length > 0 && (
+                              <button
+                                onClick={() => {
+                                  setSelectedCustomerDetail(cust);
+                                  setCustomerDetailTab('payments');
+                                }}
+                                className="text-[10px] text-blue-600 hover:underline flex items-center justify-end gap-1 ml-auto mt-0.5"
+                              >
+                                {cust.payments.some(
+                                  (p) => (p.bankProofImages && p.bankProofImages.length > 0) || !!p.bankTransferNotice || !!p.bankTransactionCode
+                                ) && <Paperclip className="w-3 h-3 text-emerald-600" />}
+                                <span>{cust.payments.length} lần nộp tiền</span>
+                              </button>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4 text-right">
+                            {hasDebt ? (
+                              <div className="inline-block bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
+                                <span className="text-sm font-black text-amber-700 block">
+                                  {formatVND(cust.totalRemainingDebt)}
+                                </span>
+                                {cust.isOverdue && (
+                                  <span className="text-[10px] font-bold text-rose-600 block">
+                                    Quá hạn: {formatVND(cust.overdueAmount)}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="inline-flex items-center text-emerald-600 font-extrabold text-xs">
+                                <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                                Hết nợ
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 text-center">
+                            {hasDebt && cust.earliestDueDate ? (
+                              <div>
+                                <span className="font-bold text-slate-700">
+                                  {formatDateVI(cust.earliestDueDate)}
+                                </span>
+                                {cust.isOverdue && (
+                                  <span className="bg-rose-100 text-rose-800 text-[10px] font-bold px-1.5 py-0.2 rounded border border-rose-200 block mt-0.5">
+                                    Quá hạn!
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400 text-[11px]">—</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3">
+                            {cust.lastPaymentDate ? (
+                              <div>
+                                <div className="font-bold text-emerald-700">
+                                  +{formatVND(cust.lastPaymentAmount || 0)}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {formatDateVI(cust.lastPaymentDate.slice(0, 10))}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400 italic text-[11px]">Chưa có</span>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4 text-center no-print whitespace-nowrap">
+                            <div className="flex items-center justify-center space-x-1.5">
+                              {/* Collect Debt Button */}
+                              {hasDebt && (
+                                <button
+                                  onClick={() => handleOpenCustomerPayment(cust)}
+                                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-3 py-1.5 rounded-lg text-[11px] shadow-xs flex items-center space-x-1 transition-colors"
+                                  title="Ghi nhận khách trả nợ lắc nhắc / gộp đơn"
+                                >
+                                  <PlusCircle className="w-3.5 h-3.5" />
+                                  <span>Thu nợ</span>
+                                </button>
+                              )}
+
+                              {/* Detail & History Button */}
+                              <button
+                                onClick={() => {
+                                  setSelectedCustomerDetail(cust);
+                                  setCustomerDetailTab('payments');
+                                }}
+                                className="bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold px-2.5 py-1.5 rounded-lg text-[11px] flex items-center space-x-1 transition-colors"
+                                title="Xem sổ nợ chi tiết & các lần nộp"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Chi tiết</span>
+                              </button>
+
+                              {/* Copy Zalo Statement */}
+                              <button
+                                onClick={() => handleCopyZaloStatement(cust)}
+                                className={`font-bold px-2.5 py-1.5 rounded-lg text-[11px] flex items-center space-x-1 transition-colors ${
+                                  copiedZaloId === cust.customerKey
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700'
+                                }`}
+                                title="Sao chép sao kê công nợ gửi Zalo"
+                              >
+                                {copiedZaloId === cust.customerKey ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>Đã chép!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Share2 className="w-3.5 h-3.5" />
+                                    <span>Zalo</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                        Không có khách hàng nào phù hợp với bộ lọc.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Cards (Shown on mobile screens) */}
+            <div className="md:hidden divide-y divide-slate-100">
+              {filteredCustomers.length > 0 ? (
+                filteredCustomers.map((cust) => {
+                  const hasDebt = cust.totalRemainingDebt > 0;
+                  return (
+                    <div
+                      key={cust.customerKey}
+                      className={`p-4 space-y-3 ${cust.isOverdue ? 'bg-rose-50/20' : ''}`}
+                    >
+                      <div className="flex justify-between items-start">
+                        <div>
+                          <h4 className="font-extrabold text-slate-900 text-sm">
+                            {cust.customerName}
+                          </h4>
+                          <a
+                            href={`tel:${cust.customerPhone}`}
+                            className="text-blue-600 font-mono text-xs flex items-center space-x-1 mt-0.5"
+                          >
+                            <Phone className="w-3 h-3 inline text-blue-500" />
+                            <span>{cust.customerPhone}</span>
+                          </a>
+                          {cust.customerAddress && (
+                            <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-1">
+                              {cust.customerAddress}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="text-right">
+                          <span className="text-[10px] text-slate-400 block">DƯ NỢ CÒN LẠI</span>
+                          <span
+                            className={`text-base font-black ${
+                              hasDebt ? 'text-amber-600' : 'text-emerald-600'
+                            }`}
+                          >
+                            {hasDebt ? formatVND(cust.totalRemainingDebt) : 'Hết nợ'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Financial info pills */}
+                      <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100 text-xs">
+                        <div>
+                          <span className="text-slate-400 text-[10px] block">Tổng tiền mua ({cust.totalOrdersCount} đơn)</span>
+                          <span className="font-bold text-slate-800">{formatVND(cust.totalOrderValue)}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 text-[10px] block">Đã thanh toán</span>
+                          <span className="font-bold text-emerald-600">{formatVND(cust.totalPaid)}</span>
+                        </div>
+                      </div>
+
+                      {/* Overdue alert if any */}
+                      {cust.isOverdue && (
+                        <div className="bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold p-2 rounded-lg flex items-center justify-between">
+                          <span>Quá hạn thanh toán!</span>
+                          <span>{formatVND(cust.overdueAmount)}</span>
+                        </div>
+                      )}
+
+                      {/* Action buttons */}
+                      <div className="flex flex-wrap gap-2 pt-1 no-print">
+                        {hasDebt && (
+                          <button
+                            onClick={() => handleOpenCustomerPayment(cust)}
+                            className="flex-1 bg-emerald-600 text-white font-bold py-2 rounded-xl text-xs flex items-center justify-center space-x-1 shadow-xs"
+                          >
+                            <PlusCircle className="w-3.5 h-3.5" />
+                            <span>Thu nợ</span>
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => {
+                            setSelectedCustomerDetail(cust);
+                            setCustomerDetailTab('payments');
+                          }}
+                          className="flex-1 bg-blue-50 text-blue-700 font-bold py-2 rounded-xl text-xs flex items-center justify-center space-x-1"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Sổ nợ</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleCopyZaloStatement(cust)}
+                          className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center space-x-1 ${
+                            copiedZaloId === cust.customerKey
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}
+                        >
+                          {copiedZaloId === cust.customerKey ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Share2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Zalo</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="p-6 text-center text-slate-400 text-xs">
+                  Không có khách hàng nào phù hợp với bộ lọc.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* MODE 2: CHI TIẾT THEO TỪNG ĐƠN HÀNG & COD SHIPPER           */}
+      {/* ============================================================ */}
+      {viewMode === 'by_order' && (
+        <div className="space-y-6 animate-in fade-in duration-150">
+          {/* KPI Cards Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Total Receivables */}
         <div
           onClick={() => setActiveTab('all_debt')}
@@ -861,6 +1736,8 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
           </table>
         </div>
       </div>
+      </div>
+      )}
 
       {/* --- MODAL 1: GHI NHẬN THU NỢ (RECORD PAYMENT MODAL) --- */}
       {paymentModalOrder && (
@@ -885,7 +1762,7 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleConfirmPayment} className="p-6 space-y-4">
+            <form onSubmit={handleConfirmPayment} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
               {/* Order Info Summary */}
               <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 text-xs">
                 <div className="flex justify-between">
@@ -1000,6 +1877,102 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
                   placeholder="Ghi chú thêm về lần thu nợ này..."
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-xs text-slate-900 focus:bg-white"
                 />
+              </div>
+
+              {/* Chứng từ đối chiếu: Mã GD / Tin nhắn biến động số dư / Ảnh Ủy nhiệm chi */}
+              <div
+                onPaste={(e) => handlePasteProof(e, 'order')}
+                className="bg-blue-50/60 border border-blue-200 rounded-xl p-3.5 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-blue-900 flex items-center space-x-1.5">
+                    <FileCheck2 className="w-4 h-4 text-blue-600" />
+                    <span>Chứng từ làm chứng (Ảnh UNC / Tin nhắn báo có)</span>
+                  </span>
+                  <span className="text-[10px] font-semibold text-blue-700 bg-blue-100 px-2 py-0.5 rounded">
+                    Tự nén ~45KB/ảnh
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Mã giao dịch ngân hàng (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={paymentTxCode}
+                    onChange={(e) => setPaymentTxCode(e.target.value)}
+                    placeholder="VD: FT26315892014 hoặc số tham chiếu..."
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Dán tin nhắn biến động số dư / Thông báo nhận tiền (SMS / App)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={paymentBankNotice}
+                    onChange={(e) => setPaymentBankNotice(e.target.value)}
+                    placeholder="Dán tin nhắn ngân hàng báo có tại đây (VD: TK 0312... +10,000,000 VND luc 14:20...)"
+                    className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Ảnh chụp Ủy nhiệm chi / Biên lai CK (tối đa 3 ảnh — hỗ trợ dán Ctrl+V)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {paymentProofImages.map((img, i) => (
+                      <div key={i} className="relative group w-20 h-20 rounded-xl overflow-hidden border border-blue-300 bg-white shadow-2xs">
+                        <img
+                          src={img.dataUrl}
+                          alt={`UNC ${i + 1}`}
+                          onClick={() => setPreviewProofImage(img.dataUrl)}
+                          className="w-full h-full object-cover cursor-pointer"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPaymentProofImages((prev) => prev.filter((_, idx) => idx !== i))}
+                          className="absolute top-1 right-1 bg-rose-600 text-white rounded-full p-0.5 shadow"
+                          title="Xóa ảnh này"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                        <span className="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[9px] text-center py-0.5 truncate px-1">
+                          {img.sizeText.split(' ')[0]} {img.sizeText.split(' ')[1]}
+                        </span>
+                      </div>
+                    ))}
+
+                    {paymentProofImages.length < 3 && (
+                      <label className="w-24 h-20 border-2 border-dashed border-blue-300 hover:border-blue-500 bg-white hover:bg-blue-50/50 rounded-xl flex flex-col items-center justify-center cursor-pointer transition-colors text-center p-1">
+                        {isCompressingOrderProof ? (
+                          <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                        ) : (
+                          <>
+                            <ImagePlus className="w-5 h-5 text-blue-600 mb-1" />
+                            <span className="text-[10px] font-bold text-blue-700 leading-tight">
+                              Thêm ảnh UNC
+                            </span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAttachProofFiles(e.target.files, 'order');
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
               </div>
 
               {/* Actions */}
@@ -1233,6 +2206,37 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
                         <span>{formatDateTimeVI(log.date)}</span>
                       </div>
                       {log.note && <p className="text-slate-700 italic text-[11px] pt-1">"{log.note}"</p>}
+                      {log.bankTransactionCode && (
+                        <div className="text-[10px] font-mono font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded inline-block mt-1">
+                          Mã GD: {log.bankTransactionCode}
+                        </div>
+                      )}
+                      {log.bankTransferNotice && (
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-2 mt-1 text-[11px] text-emerald-900">
+                          <span className="font-bold text-[10px] text-emerald-700 block uppercase mb-0.5">
+                            Tin nhắn báo nhận tiền:
+                          </span>
+                          <p className="whitespace-pre-wrap font-mono text-[10px]">{log.bankTransferNotice}</p>
+                        </div>
+                      )}
+                      {log.bankProofImages && log.bankProofImages.length > 0 && (
+                        <div className="flex flex-wrap gap-2 mt-1.5">
+                          {log.bankProofImages.map((imgUrl, i) => (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => setPreviewProofImage(imgUrl)}
+                              className="relative group w-16 h-16 rounded-lg overflow-hidden border border-slate-300 hover:border-blue-500 transition-all"
+                              title="Bấm để phóng to ảnh chứng từ"
+                            >
+                              <img src={imgUrl} alt={`Chứng từ ${i + 1}`} className="w-full h-full object-cover" />
+                              <div className="absolute inset-0 bg-slate-900/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                                <ZoomIn className="w-4 h-4 text-white" />
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <p className="text-[10px] text-slate-400">
                         Người lập phiếu: <span className="font-bold text-slate-600">{log.receivedBy}</span>
                       </p>
@@ -1251,6 +2255,793 @@ export const DebtManagement: React.FC<DebtManagementProps> = ({
                   Đóng
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- MODAL 5: THU NỢ KHÁCH HÀNG (LẮC NHẮC / NHIỀU ĐƠN) --- */}
+      {customerPaymentModalOpen && selectedCustomerForPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-6">
+            {/* Modal Header */}
+            <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-emerald-950 text-white px-6 py-4 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-extrabold bg-emerald-600 text-white px-2 py-0.5 rounded tracking-wider uppercase">
+                  Phiếu Thu Nợ Khách Hàng
+                </span>
+                <h3 className="font-extrabold text-base mt-1 flex items-center space-x-2">
+                  <Banknote className="w-5 h-5 text-emerald-400" />
+                  <span>Thu Tiền Lắc Nhắc & Cấn Trừ Đơn Hàng</span>
+                </h3>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Tự động cấn trừ theo thứ tự các đơn cũ nhất đến mới nhất (FIFO)
+                </p>
+              </div>
+              <button
+                onClick={() => setCustomerPaymentModalOpen(false)}
+                className="text-slate-400 hover:text-white transition-colors p-1 rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Modal Body / Form */}
+            <form onSubmit={handleConfirmCustomerPayment} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+              {/* Customer Selector if multiple customers */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Chọn khách hàng nộp tiền
+                </label>
+                <select
+                  value={selectedCustomerForPayment.customerKey}
+                  onChange={(e) => {
+                    const found = customerSummaries.find((c) => c.customerKey === e.target.value);
+                    if (found) {
+                      setSelectedCustomerForPayment(found);
+                      setCustomerPaymentAmount(found.totalRemainingDebt > 0 ? found.totalRemainingDebt : 5000000);
+                      setCustomerPaymentNote(`Khách hàng ${found.customerName} thanh toán công nợ`);
+                    }
+                  }}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-emerald-500"
+                >
+                  {customerSummaries.map((c) => (
+                    <option key={c.customerKey} value={c.customerKey}>
+                      {c.customerName} - {c.customerPhone} ({c.totalRemainingDebt > 0 ? `Còn nợ: ${formatVND(c.totalRemainingDebt)}` : 'Hết nợ'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Customer Summary Card */}
+              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs space-y-2">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <h4 className="font-extrabold text-slate-900 text-sm">
+                      {selectedCustomerForPayment.customerName}
+                    </h4>
+                    <p className="text-slate-500 font-mono text-[11px]">
+                      {selectedCustomerForPayment.customerPhone}
+                    </p>
+                    {selectedCustomerForPayment.customerAddress && (
+                      <p className="text-slate-400 text-[10px] truncate max-w-sm">
+                        {selectedCustomerForPayment.customerAddress}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                      Dư nợ hiện tại
+                    </span>
+                    <span className="text-base font-black text-amber-700">
+                      {formatVND(selectedCustomerForPayment.totalRemainingDebt)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200">
+                  <div>
+                    <span className="text-slate-500 text-[10px] block">Tổng tiền hàng đã mua:</span>
+                    <span className="font-bold text-slate-800">
+                      {formatVND(selectedCustomerForPayment.totalOrderValue)} ({selectedCustomerForPayment.totalOrdersCount} đơn)
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 text-[10px] block">Tổng đã thanh toán trước đó:</span>
+                    <span className="font-bold text-emerald-600">
+                      {formatVND(selectedCustomerForPayment.totalPaid)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Amount Input & Quick Shortcuts */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Số tiền khách chuyển / nộp đợt này (VNĐ) <span className="text-red-500">*</span>
+                </label>
+                <div className="relative">
+                  <input
+                    type="number"
+                    min="1000"
+                    step="1000"
+                    value={customerPaymentAmount || ''}
+                    onChange={(e) => setCustomerPaymentAmount(Number(e.target.value) || 0)}
+                    placeholder="Nhập số tiền khách thanh toán (ví dụ: 5000000, 10000000)..."
+                    className="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 text-base font-black text-emerald-700 focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                  <div className="absolute right-3 top-2.5 text-xs font-extrabold text-slate-400">
+                    VNĐ
+                  </div>
+                </div>
+
+                {/* Quick Shortcuts */}
+                <div className="flex flex-wrap gap-1.5 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPaymentAmount(5000000)}
+                    className="text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 px-2.5 py-1 rounded-lg transition-colors"
+                  >
+                    5.000.000đ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPaymentAmount(10000000)}
+                    className="text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 px-2.5 py-1 rounded-lg transition-colors"
+                  >
+                    10.000.000đ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPaymentAmount(20000000)}
+                    className="text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 px-2.5 py-1 rounded-lg transition-colors"
+                  >
+                    20.000.000đ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCustomerPaymentAmount(50000000)}
+                    className="text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 px-2.5 py-1 rounded-lg transition-colors"
+                  >
+                    50.000.000đ
+                  </button>
+                  {selectedCustomerForPayment.totalRemainingDebt > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCustomerPaymentAmount(selectedCustomerForPayment.totalRemainingDebt)
+                      }
+                      className="text-[11px] font-bold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors"
+                    >
+                      Trả hết nợ ({formatVND(selectedCustomerForPayment.totalRemainingDebt)})
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* FIFO Allocation Preview */}
+              {customerPaymentAllocationPreview.length > 0 && (
+                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2 text-xs">
+                  <div className="flex justify-between items-center">
+                    <span className="font-extrabold text-slate-800 flex items-center space-x-1.5">
+                      <Clock className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Dự kiến cấn trừ theo thứ tự đơn (FIFO):</span>
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      {customerPaymentAllocationPreview.filter((p) => p.allocated > 0).length} đơn được trừ
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {customerPaymentAllocationPreview.map((item) => (
+                      <div
+                        key={item.order.id}
+                        className={`p-2 rounded-lg border text-[11px] flex items-center justify-between ${
+                          item.allocated > 0
+                            ? 'bg-white border-emerald-200 shadow-2xs'
+                            : 'bg-slate-100/60 border-slate-200 text-slate-400'
+                        }`}
+                      >
+                        <div>
+                          <span className="font-bold font-mono text-blue-600">
+                            {item.order.orderCode}
+                          </span>
+                          <span className="text-slate-400 text-[10px] ml-1.5">
+                            ({formatDateVI(item.order.createdAt?.slice(0, 10))})
+                          </span>
+                          <div className="text-slate-500 text-[10px]">
+                            Đang nợ: {formatVND(item.order.remainingAmount || 0)}
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          {item.allocated > 0 ? (
+                            <>
+                              <span className="font-extrabold text-emerald-600 block">
+                                Trừ: {formatVND(item.allocated)}
+                              </span>
+                              <span className="text-[10px] font-bold text-slate-600">
+                                {item.remainingAfter === 0 ? (
+                                  <span className="text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded">
+                                    Tất toán 100%!
+                                  </span>
+                                ) : (
+                                  `Còn nợ: ${formatVND(item.remainingAfter)}`
+                                )}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="text-slate-400 italic text-[10px]">
+                              Chưa đến lượt
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {customerPaymentExcess > 0 && (
+                    <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 p-2 rounded-lg text-xs font-bold flex items-center justify-between">
+                      <span>Đã thanh toán đủ hết các đơn! Số tiền nộp dư:</span>
+                      <span className="font-black text-emerald-700">+{formatVND(customerPaymentExcess)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Payment Method */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Hình thức thanh toán
+                </label>
+                <select
+                  value={customerPaymentMethod}
+                  onChange={(e) => setCustomerPaymentMethod(e.target.value as any)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 focus:bg-white focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="bank_transfer">Chuyển khoản ngân hàng (Khách chuyển qua App / MB / Vietcombank)</option>
+                  <option value="cash">Tiền mặt (Khách nộp tại quầy hoặc nhân viên thu về)</option>
+                  <option value="card">Quẹt thẻ ngân hàng (POS)</option>
+                  <option value="momo_vnpay">Ví điện tử Momo / VNPay</option>
+                </select>
+              </div>
+
+              {/* Date, Receiver & Receipt Code */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Ngày thu tiền</label>
+                  <input
+                    type="date"
+                    value={customerPaymentDate}
+                    onChange={(e) => setCustomerPaymentDate(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Mã phiếu thu</label>
+                  <input
+                    type="text"
+                    value={customerPaymentReceiptCode}
+                    onChange={(e) => setCustomerPaymentReceiptCode(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Người nhận tiền</label>
+                  <input
+                    type="text"
+                    value={customerPaymentReceivedBy}
+                    onChange={(e) => setCustomerPaymentReceivedBy(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 text-xs font-bold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Note */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Ghi chú đợt thanh toán
+                </label>
+                <textarea
+                  rows={2}
+                  value={customerPaymentNote}
+                  onChange={(e) => setCustomerPaymentNote(e.target.value)}
+                  placeholder="Ghi chú thêm: Khách chuyển khoản 10tr đợt 1, thanh toán qua tài khoản nào..."
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-xs text-slate-900 focus:bg-white"
+                />
+              </div>
+
+              {/* Chứng từ đối chiếu: Mã GD / Tin nhắn biến động số dư / Ảnh Ủy nhiệm chi */}
+              <div
+                onPaste={(e) => handlePasteProof(e, 'customer')}
+                className="bg-blue-50/70 border border-blue-200 rounded-xl p-3.5 space-y-3"
+              >
+                <div className="flex items-center justify-between flex-wrap gap-1">
+                  <span className="text-xs font-extrabold text-blue-900 flex items-center space-x-1.5">
+                    <FileCheck2 className="w-4 h-4 text-blue-600" />
+                    <span>Chứng từ làm chứng (Ảnh Ủy nhiệm chi / Tin nhắn báo có)</span>
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded">
+                    Tự động nén siêu nhẹ ~45KB
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Mã giao dịch ngân hàng (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={custTxCode}
+                    onChange={(e) => setCustTxCode(e.target.value)}
+                    placeholder="VD: FT26315892014 hoặc mã tham chiếu chuyển khoản..."
+                    className="w-full bg-white border border-slate-300 rounded-xl px-3 py-1.5 text-xs font-mono text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Tin nhắn biến động số dư / Thông báo nhận tiền (SMS / App ngân hàng / Zalo)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={custBankNotice}
+                    onChange={(e) => setCustBankNotice(e.target.value)}
+                    placeholder="Copy & dán tin nhắn báo nhận tiền vào đây để làm bằng chứng đối soát sau này..."
+                    className="w-full bg-white border border-slate-300 rounded-xl p-2.5 text-xs text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Ảnh chụp Ủy nhiệm chi / Biên lai chuyển khoản (tối đa 3 ảnh — hỗ trợ dán Ctrl+V)
+                  </label>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {custProofImages.map((img, i) => (
+                      <div key={i} className="relative group w-20 h-20 rounded-xl overflow-hidden border border-blue-300 bg-white shadow-2xs">
+                        <img
+                          src={img.dataUrl}
+                          alt={`Chứng từ ${i + 1}`}
+                          onClick={() => setPreviewProofImage(img.dataUrl)}
+                          className="w-full h-full object-cover cursor-pointer"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setCustProofImages((prev) => prev.filter((_, idx) => idx !== i))}
+                          className="absolute top-1 right-1 bg-rose-600 text-white rounded-full p-0.5 shadow"
+                          title="Xóa ảnh"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                        <span className="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[9px] text-center py-0.5 truncate px-1">
+                          {img.sizeText.split(' ')[0]} {img.sizeText.split(' ')[1]}
+                        </span>
+                      </div>
+                    ))}
+
+                    {custProofImages.length < 3 && (
+                      <label className="w-28 h-20 border-2 border-dashed border-blue-300 hover:border-blue-500 bg-white hover:bg-blue-50/50 rounded-xl flex flex-col items-center justify-center cursor-pointer transition-colors text-center p-1.5">
+                        {isCompressingCustProof ? (
+                          <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                        ) : (
+                          <>
+                            <ImagePlus className="w-5 h-5 text-blue-600 mb-1" />
+                            <span className="text-[10px] font-bold text-blue-700 leading-tight">
+                              Chọn ảnh / Chụp UNC
+                            </span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAttachProofFiles(e.target.files, 'customer');
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Success Notification */}
+              {customerPaymentSuccess && (
+                <div className="bg-emerald-50 border border-emerald-300 text-emerald-800 p-3 rounded-xl text-xs font-bold flex items-center space-x-2">
+                  <CheckCircle className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                  <span>{customerPaymentSuccess}</span>
+                </div>
+              )}
+
+              {/* Modal Actions */}
+              <div className="pt-3 border-t border-slate-200 flex justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setCustomerPaymentModalOpen(false)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
+                >
+                  Hủy bỏ
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-md shadow-emerald-600/30 flex items-center space-x-1.5 transition-all"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Xác nhận thu {formatVND(customerPaymentAmount)}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* --- MODAL 6: CHI TIẾT SỔ NỢ & LỊCH SỬ THANH TOÁN KHÁCH HÀNG --- */}
+      {selectedCustomerDetail && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150 my-6">
+            {/* Modal Header */}
+            <div className="bg-slate-900 text-white px-6 py-4 flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-extrabold bg-blue-600 text-white px-2 py-0.5 rounded tracking-wider uppercase">
+                  Sổ Nợ Khách Hàng
+                </span>
+                <h3 className="font-extrabold text-base mt-1">
+                  {selectedCustomerDetail.customerName}
+                </h3>
+                <div className="flex items-center space-x-3 text-xs text-slate-300 mt-0.5">
+                  <a
+                    href={`tel:${selectedCustomerDetail.customerPhone}`}
+                    className="hover:underline flex items-center space-x-1 font-mono"
+                  >
+                    <Phone className="w-3 h-3 inline text-emerald-400" />
+                    <span>{selectedCustomerDetail.customerPhone}</span>
+                  </a>
+                  {selectedCustomerDetail.customerAddress && (
+                    <span className="text-slate-400 truncate max-w-sm">
+                      • {selectedCustomerDetail.customerAddress}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                onClick={() => setSelectedCustomerDetail(null)}
+                className="text-slate-400 hover:text-white transition-colors p-1 rounded-lg hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Top Stats Banner inside Modal */}
+            <div className="grid grid-cols-3 gap-3 p-4 bg-slate-50 border-b border-slate-200 text-xs">
+              <div className="bg-white p-3 rounded-xl border border-slate-200">
+                <span className="text-slate-400 text-[10px] block">Tổng tiền mua ({selectedCustomerDetail.totalOrdersCount} đơn)</span>
+                <span className="font-extrabold text-slate-900 text-sm">
+                  {formatVND(selectedCustomerDetail.totalOrderValue)}
+                </span>
+              </div>
+              <div className="bg-white p-3 rounded-xl border border-slate-200">
+                <span className="text-slate-400 text-[10px] block">Tổng đã thanh toán</span>
+                <span className="font-extrabold text-emerald-600 text-sm">
+                  {formatVND(selectedCustomerDetail.totalPaid)}
+                </span>
+              </div>
+              <div className="bg-white p-3 rounded-xl border border-slate-200">
+                <span className="text-slate-400 text-[10px] block">Dư nợ còn lại</span>
+                <span className="font-black text-amber-700 text-sm">
+                  {formatVND(selectedCustomerDetail.totalRemainingDebt)}
+                </span>
+              </div>
+            </div>
+
+            {/* Quick Actions Bar */}
+            <div className="px-6 py-2.5 bg-slate-100 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setCustomerDetailTab('payments')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    customerDetailTab === 'payments'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Lịch sử nộp tiền ({selectedCustomerDetail.payments.length})
+                </button>
+                <button
+                  onClick={() => setCustomerDetailTab('orders')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    customerDetailTab === 'orders'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  Danh sách đơn hàng ({selectedCustomerDetail.orders.length})
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleCopyZaloStatement(selectedCustomerDetail)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center space-x-1 transition-all ${
+                    copiedZaloId === selectedCustomerDetail.customerKey
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white text-slate-700 hover:bg-slate-200 border border-slate-200'
+                  }`}
+                >
+                  {copiedZaloId === selectedCustomerDetail.customerKey ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đã chép tin Zalo!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Sao chép Zalo</span>
+                    </>
+                  )}
+                </button>
+
+                {selectedCustomerDetail.totalRemainingDebt > 0 && (
+                  <button
+                    onClick={() => {
+                      handleOpenCustomerPayment(selectedCustomerDetail);
+                    }}
+                    className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs px-3 py-1.5 rounded-lg flex items-center space-x-1 shadow-xs"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    <span>+ Thu nợ</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Content Tabs */}
+            <div className="p-6 max-h-[55vh] overflow-y-auto space-y-3">
+              {/* Tab 1: Payment history */}
+              {customerDetailTab === 'payments' && (
+                <div className="space-y-3">
+                  {selectedCustomerDetail.payments && selectedCustomerDetail.payments.length > 0 ? (
+                    selectedCustomerDetail.payments.map((p, idx) => (
+                      <div
+                        key={p.id || idx}
+                        className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2 text-xs"
+                      >
+                        <div className="flex justify-between items-center">
+                          <span className="font-extrabold text-blue-700 font-mono">
+                            {p.receiptCode || `PT-00${idx + 1}`}
+                          </span>
+                          <span className="font-black text-emerald-700 text-sm">
+                            +{formatVND(p.amount)}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap justify-between text-slate-500 text-[11px]">
+                          <span>
+                            Hình thức:{' '}
+                            <span className="font-bold text-slate-700">
+                              {p.paymentMethod === 'bank_transfer'
+                                ? 'Chuyển khoản'
+                                : p.paymentMethod === 'cash'
+                                ? 'Tiền mặt'
+                                : p.paymentMethod}
+                            </span>
+                          </span>
+                          <span>{formatDateTimeVI(p.date)}</span>
+                        </div>
+
+                        {p.note && (
+                          <p className="text-slate-800 bg-white p-2 rounded-lg border border-slate-100 italic">
+                            "{p.note}"
+                          </p>
+                        )}
+
+                        {/* Chứng từ đối chiếu: Mã GD / Tin nhắn nhận tiền / Ảnh Ủy nhiệm chi */}
+                        {(p.bankTransactionCode || p.bankTransferNotice || (p.bankProofImages && p.bankProofImages.length > 0)) && (
+                          <div className="bg-blue-50/70 border border-blue-200 rounded-xl p-3 space-y-2">
+                            <div className="flex items-center justify-between flex-wrap gap-1">
+                              <span className="text-[11px] font-extrabold text-blue-900 flex items-center space-x-1">
+                                <FileCheck2 className="w-3.5 h-3.5 text-blue-600" />
+                                <span>Chứng từ xác nhận nhận tiền</span>
+                              </span>
+                              {p.bankTransactionCode && (
+                                <span className="font-mono text-[10px] font-bold bg-white text-blue-800 px-2 py-0.5 rounded border border-blue-200">
+                                  Mã GD: {p.bankTransactionCode}
+                                </span>
+                              )}
+                            </div>
+
+                            {p.bankTransferNotice && (
+                              <div className="bg-white border border-emerald-200 rounded-lg p-2 text-[11px] text-slate-800">
+                                <span className="text-[10px] font-bold text-emerald-700 uppercase block mb-0.5">
+                                  Tin nhắn biến động số dư / Báo có:
+                                </span>
+                                <p className="whitespace-pre-wrap font-mono text-[10px] text-slate-700">
+                                  {p.bankTransferNotice}
+                                </p>
+                              </div>
+                            )}
+
+                            {p.bankProofImages && p.bankProofImages.length > 0 && (
+                              <div>
+                                <span className="text-[10px] font-bold text-slate-500 block mb-1">
+                                  Ảnh Ủy nhiệm chi / Biên lai ({p.bankProofImages.length} ảnh — bấm để phóng to):
+                                </span>
+                                <div className="flex flex-wrap gap-2">
+                                  {p.bankProofImages.map((imgUrl, imgIdx) => (
+                                    <button
+                                      key={imgIdx}
+                                      type="button"
+                                      onClick={() => setPreviewProofImage(imgUrl)}
+                                      className="relative group w-20 h-20 rounded-xl overflow-hidden border border-blue-300 bg-white shadow-2xs hover:ring-2 hover:ring-blue-500 transition-all"
+                                    >
+                                      <img
+                                        src={imgUrl}
+                                        alt={`Ủy nhiệm chi ${imgIdx + 1}`}
+                                        className="w-full h-full object-cover"
+                                      />
+                                      <div className="absolute inset-0 bg-slate-900/35 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                                        <ZoomIn className="w-5 h-5 text-white" />
+                                      </div>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Allocations breakdown */}
+                        {p.allocations && p.allocations.length > 0 && (
+                          <div className="pt-2 border-t border-slate-200">
+                            <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
+                              Cấn trừ cho các đơn hàng ({p.settledOrdersCount} đơn):
+                            </span>
+                            <div className="space-y-1">
+                              {p.allocations.map((a) => (
+                                <div
+                                  key={a.orderId}
+                                  className="flex justify-between text-[11px] bg-emerald-50/60 px-2 py-1 rounded"
+                                >
+                                  <span className="font-mono font-bold text-blue-700">
+                                    Đơn {a.orderCode}
+                                  </span>
+                                  <span className="font-bold text-emerald-700">
+                                    -{formatVND(a.allocatedAmount)}
+                                    {a.remainingAfter === 0 && (
+                                      <span className="ml-1 text-[10px] text-emerald-800 font-extrabold">
+                                        (Tất toán)
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex justify-between text-[10px] text-slate-400 pt-1">
+                          <span>
+                            Người thu: <span className="font-bold text-slate-600">{p.receivedBy}</span>
+                          </span>
+                          {p.excessAmount && p.excessAmount > 0 ? (
+                            <span className="text-emerald-700 font-bold">
+                              Tiền nộp dư: +{formatVND(p.excessAmount)}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="py-8 text-center text-slate-400 text-xs italic">
+                      Chưa có phiếu thu nào được ghi nhận cho khách hàng này.
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Tab 2: Orders list */}
+              {customerDetailTab === 'orders' && (
+                <div className="space-y-2">
+                  {selectedCustomerDetail.orders.map((o) => {
+                    const remaining = o.remainingAmount || 0;
+                    return (
+                      <div
+                        key={o.id}
+                        className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                          remaining > 0 ? 'bg-amber-50/30 border-amber-200' : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center space-x-2">
+                            <span className="font-extrabold text-blue-600 font-mono">
+                              {o.orderCode}
+                            </span>
+                            <span className="text-slate-400 text-[10px]">
+                              {formatDateVI(o.createdAt?.slice(0, 10))}
+                            </span>
+                            <span className="text-[10px] bg-slate-200 text-slate-700 px-1.5 py-0.2 rounded">
+                              {getOrderStatusLabel(o.status)}
+                            </span>
+                          </div>
+                          <div className="text-slate-500 text-[11px] mt-1">
+                            Tổng giá trị: <span className="font-bold text-slate-800">{formatVND(o.totalAmount)}</span>
+                            {' • '}
+                            Đã trả: <span className="font-bold text-emerald-600">{formatVND(o.prepaidAmount || 0)}</span>
+                          </div>
+                        </div>
+
+                        <div className="sm:text-right flex sm:flex-col justify-between items-center sm:items-end">
+                          <div>
+                            <span className="text-[10px] text-slate-400 sm:block">Còn nợ: </span>
+                            <span
+                              className={`font-black text-sm ${
+                                remaining > 0 ? 'text-amber-700' : 'text-emerald-600'
+                              }`}
+                            >
+                              {remaining > 0 ? formatVND(remaining) : 'Đã tất toán'}
+                            </span>
+                          </div>
+
+                          {onViewOrderDetail && (
+                            <button
+                              onClick={() => onViewOrderDetail(o)}
+                              className="text-[11px] text-blue-600 hover:underline font-bold mt-1"
+                            >
+                              Xem đơn
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end">
+              <button
+                onClick={() => setSelectedCustomerDetail(null)}
+                className="px-4 py-2 font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 rounded-xl text-xs transition-colors"
+              >
+                Đóng sổ nợ
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- LIGHTBOX XEM PHÓNG TO ẢNH ỦY NHIỆM CHI / CHỨNG TỪ --- */}
+      {previewProofImage && (
+        <div
+          onClick={() => setPreviewProofImage(null)}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/90 backdrop-blur-sm p-4 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-3xl max-h-[90vh] bg-white rounded-2xl overflow-hidden shadow-2xl border border-slate-700 flex flex-col"
+          >
+            <div className="bg-slate-900 text-white px-4 py-2.5 flex items-center justify-between">
+              <span className="text-xs font-bold flex items-center space-x-2">
+                <FileCheck2 className="w-4 h-4 text-emerald-400" />
+                <span>Ảnh Chứng Từ / Ủy Nhiệm Chi Chuyển Khoản</span>
+              </span>
+              <button
+                onClick={() => setPreviewProofImage(null)}
+                className="text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 rounded-lg p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-2 bg-slate-100 flex items-center justify-center overflow-auto max-h-[80vh]">
+              <img
+                src={previewProofImage}
+                alt="Chi tiết chứng từ chuyển khoản"
+                className="max-w-full max-h-[75vh] object-contain rounded-lg"
+              />
             </div>
           </div>
         </div>

@@ -18,6 +18,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 
+import { renameDistributorAcrossApp } from './storageService';
+
 // Storage Keys
 export const PRICE_HUB_KEYS = {
   PRODUCTS: 'kdt89_price_products',
@@ -25,6 +27,38 @@ export const PRICE_HUB_KEYS = {
   QUOTATIONS: 'kdt89_price_quotations',
   AUDIT_LOGS: 'kdt89_price_audit_logs',
   IMPORT_JOBS: 'kdt89_price_import_jobs',
+};
+
+// Firestore helpers (strip undefined & sync silently)
+const isValidFirestoreDocId = (id?: string): boolean => {
+  return Boolean(id && id.length > 0 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id));
+};
+
+const sanitizeForFirestore = <T,>(obj: T): T => {
+  return JSON.parse(JSON.stringify(obj));
+};
+
+const syncDocToFirestore = (collectionName: string, id: string, data: any) => {
+  if (!isValidFirestoreDocId(id)) return;
+  try {
+    const clean = sanitizeForFirestore(data);
+    setDoc(doc(db, collectionName, id), clean).catch((err) => {
+      console.warn(`Firestore sync warning (${collectionName}/${id}):`, err);
+    });
+  } catch (err) {
+    console.warn(`Firestore serialize warning (${collectionName}/${id}):`, err);
+  }
+};
+
+const deleteDocFromFirestore = (collectionName: string, id: string) => {
+  if (!isValidFirestoreDocId(id)) return;
+  try {
+    deleteDoc(doc(db, collectionName, id)).catch((err) => {
+      console.warn(`Firestore delete warning (${collectionName}/${id}):`, err);
+    });
+  } catch (err) {
+    console.warn(`Firestore delete error (${collectionName}/${id}):`, err);
+  }
 };
 
 // Event emitter / listener pattern for reactive state updates
@@ -38,7 +72,7 @@ export const subscribeToPriceHub = (listener: PriceHubListener) => {
   };
 };
 
-const notifyListeners = () => {
+export const notifyPriceHubListeners = () => {
   listeners.forEach((fn) => {
     try {
       fn();
@@ -47,6 +81,8 @@ const notifyListeners = () => {
     }
   });
 };
+
+const notifyListeners = notifyPriceHubListeners;
 
 // Formatting Helpers
 export const formatVNDCurrency = (amount: number): string => {
@@ -556,61 +592,183 @@ export const calculateTotalEstimatedCost = (params: {
 // 3. STORAGE GETTERS & SETTERS (Local + Firestore Bridge)
 // ========================================================
 
+export const normalizePriceProduct = (p: PriceProduct): PriceProduct => {
+  const internalCode = p.internalCode || p.code || 'KDT-PR-000';
+  const specifications = p.specifications || p.specification || undefined;
+  const image = p.image || p.imageUrl || undefined;
+  const attachmentUrl = p.attachmentUrl || p.technicalDocUrl || undefined;
+  return {
+    ...p,
+    internalCode,
+    code: internalCode,
+    name: p.name || '',
+    model: p.model || '',
+    brand: p.brand || 'Chính hãng',
+    unit: p.unit || 'Cái',
+    category: p.category || 'Khác',
+    specifications,
+    specification: specifications,
+    image,
+    imageUrl: image,
+    attachmentUrl,
+    technicalDocUrl: attachmentUrl,
+  };
+};
+
+export const normalizeSupplier = (s: Supplier): Supplier => {
+  const groups = Array.isArray(s.productGroups) && s.productGroups.length > 0
+    ? s.productGroups
+    : Array.isArray(s.categories)
+    ? s.categories
+    : [];
+  return {
+    ...s,
+    code: s.code || 'NCC',
+    name: s.name || '',
+    productGroups: groups,
+    categories: groups,
+    isActive: s.isActive !== false,
+  };
+};
+
+export const normalizeQuotationItem = (item: QuotationItem, quotationId?: string): QuotationItem => {
+  const minQty = Math.max(1, item.minQuantity || 1);
+  const net =
+    item.netPricePerUnit !== undefined
+      ? item.netPricePerUnit
+      : item.netPrice !== undefined
+      ? item.netPrice
+      : calculateNetPrice({
+          quotedPrice: item.quotedPrice || 0,
+          discountPercent: item.discountPercent,
+          discountAmount: item.discountAmount,
+          giftValue: item.giftValue,
+          minQuantity: minQty,
+        });
+  const shippingFee = item.shippingFee !== undefined ? item.shippingFee : item.freightCost;
+  const otherFees = item.otherFees !== undefined ? item.otherFees : item.otherCost;
+  const deliveryDays = item.deliveryDays !== undefined ? item.deliveryDays : item.leadTimeDays;
+  const totalEst =
+    item.totalEstimatedCost !== undefined
+      ? item.totalEstimatedCost
+      : item.estimatedTotalCost !== undefined
+      ? item.estimatedTotalCost
+      : calculateTotalEstimatedCost({
+          netPricePerUnit: net,
+          vatPercent: item.vatPercent,
+          shippingFee,
+          otherFees,
+        });
+
+  return {
+    ...item,
+    quotationId: item.quotationId || quotationId || '',
+    productName: item.productName || '',
+    unit: item.unit || 'Cái',
+    minQuantity: minQty,
+    shippingFee,
+    freightCost: shippingFee,
+    otherFees,
+    otherCost: otherFees,
+    deliveryDays,
+    leadTimeDays: deliveryDays,
+    netPricePerUnit: net,
+    netPrice: net,
+    totalEstimatedCost: totalEst,
+    estimatedTotalCost: totalEst,
+    stockStatus: item.stockStatus || 'in_stock',
+  };
+};
+
+export const normalizeQuotation = (q: SupplierQuotation): SupplierQuotation => {
+  const expiryDate = q.expiryDate || q.validUntil || undefined;
+  const deliveryMethod = q.deliveryMethod || q.deliveryTerms || undefined;
+  const items = Array.isArray(q.items)
+    ? q.items.map((it) => normalizeQuotationItem(it, q.id))
+    : [];
+  return {
+    ...q,
+    quotationCode: q.quotationCode || `BG-${(q.id || '').slice(-6).toUpperCase()}`,
+    expiryDate,
+    validUntil: expiryDate,
+    deliveryMethod,
+    deliveryTerms: deliveryMethod,
+    currency: q.currency || 'VNĐ',
+    status: q.status || 'valid',
+    createdBy: q.createdBy || 'Sale KDT',
+    items,
+  };
+};
+
 export const getPriceProducts = (): PriceProduct[] => {
   const stored = localStorage.getItem(PRICE_HUB_KEYS.PRODUCTS);
   if (!stored) {
-    localStorage.setItem(PRICE_HUB_KEYS.PRODUCTS, JSON.stringify(SEED_PRICE_PRODUCTS));
-    return SEED_PRICE_PRODUCTS;
+    const normalized = SEED_PRICE_PRODUCTS.map(normalizePriceProduct);
+    localStorage.setItem(PRICE_HUB_KEYS.PRODUCTS, JSON.stringify(normalized));
+    return normalized;
   }
   try {
-    return JSON.parse(stored);
+    const parsed = JSON.parse(stored);
+    if (Array.isArray(parsed)) {
+      return parsed.map(normalizePriceProduct);
+    }
+    return SEED_PRICE_PRODUCTS.map(normalizePriceProduct);
   } catch {
-    return SEED_PRICE_PRODUCTS;
+    return SEED_PRICE_PRODUCTS.map(normalizePriceProduct);
   }
 };
 
 export const savePriceProducts = (products: PriceProduct[]) => {
-  localStorage.setItem(PRICE_HUB_KEYS.PRODUCTS, JSON.stringify(products));
+  const normalized = products.map(normalizePriceProduct);
+  localStorage.setItem(PRICE_HUB_KEYS.PRODUCTS, JSON.stringify(normalized));
   notifyListeners();
 };
 
 export const getSuppliers = (): Supplier[] => {
   const stored = localStorage.getItem(PRICE_HUB_KEYS.SUPPLIERS);
   if (!stored) {
-    localStorage.setItem(PRICE_HUB_KEYS.SUPPLIERS, JSON.stringify(SEED_SUPPLIERS));
-    return SEED_SUPPLIERS;
+    const normalized = SEED_SUPPLIERS.map(normalizeSupplier);
+    localStorage.setItem(PRICE_HUB_KEYS.SUPPLIERS, JSON.stringify(normalized));
+    return normalized;
   }
   try {
-    return JSON.parse(stored);
+    const parsed = JSON.parse(stored);
+    if (Array.isArray(parsed)) {
+      return parsed.map(normalizeSupplier);
+    }
+    return SEED_SUPPLIERS.map(normalizeSupplier);
   } catch {
-    return SEED_SUPPLIERS;
+    return SEED_SUPPLIERS.map(normalizeSupplier);
   }
 };
 
 export const saveSuppliers = (suppliers: Supplier[]) => {
-  localStorage.setItem(PRICE_HUB_KEYS.SUPPLIERS, JSON.stringify(suppliers));
+  const normalized = suppliers.map(normalizeSupplier);
+  localStorage.setItem(PRICE_HUB_KEYS.SUPPLIERS, JSON.stringify(normalized));
   notifyListeners();
 };
 
 export const getQuotations = (): SupplierQuotation[] => {
   const stored = localStorage.getItem(PRICE_HUB_KEYS.QUOTATIONS);
   if (!stored) {
-    localStorage.setItem(PRICE_HUB_KEYS.QUOTATIONS, JSON.stringify(SEED_QUOTATIONS));
-    return SEED_QUOTATIONS;
+    const normalized = SEED_QUOTATIONS.map(normalizeQuotation);
+    localStorage.setItem(PRICE_HUB_KEYS.QUOTATIONS, JSON.stringify(normalized));
+    return normalized;
   }
   try {
     const list: SupplierQuotation[] = JSON.parse(stored);
-    return list.map((q) => ({
-      ...q,
-      items: Array.isArray(q.items) ? q.items : [],
-    }));
+    if (Array.isArray(list)) {
+      return list.map(normalizeQuotation);
+    }
+    return SEED_QUOTATIONS.map(normalizeQuotation);
   } catch {
-    return SEED_QUOTATIONS;
+    return SEED_QUOTATIONS.map(normalizeQuotation);
   }
 };
 
 export const saveQuotations = (quotations: SupplierQuotation[]) => {
-  localStorage.setItem(PRICE_HUB_KEYS.QUOTATIONS, JSON.stringify(quotations));
+  const normalized = quotations.map(normalizeQuotation);
+  localStorage.setItem(PRICE_HUB_KEYS.QUOTATIONS, JSON.stringify(normalized));
   notifyListeners();
 };
 
@@ -621,7 +779,8 @@ export const getAuditLogs = (): QuotationAuditLog[] => {
     return SEED_AUDIT_LOGS;
   }
   try {
-    return JSON.parse(stored);
+    const parsed = JSON.parse(stored);
+    return Array.isArray(parsed) ? parsed : SEED_AUDIT_LOGS;
   } catch {
     return SEED_AUDIT_LOGS;
   }
@@ -636,6 +795,7 @@ export const addAuditLog = (logData: Omit<QuotationAuditLog, 'id' | 'changedAt'>
   };
   logs.unshift(newLog);
   localStorage.setItem(PRICE_HUB_KEYS.AUDIT_LOGS, JSON.stringify(logs.slice(0, 300))); // Keep last 300 logs
+  syncDocToFirestore('quotationAuditLogs', newLog.id, newLog);
 };
 
 // ========================================================
@@ -711,7 +871,7 @@ export const getPriceHubDashboardStats = (filters?: {
   const productLastQuoteMap = new Map<string, Date>();
   quotations.forEach((q) => {
     const qDate = new Date(q.quoteDate);
-    q.items.forEach((item) => {
+    (q.items || []).forEach((item) => {
       const existing = productLastQuoteMap.get(item.productId);
       if (!existing || qDate > existing) {
         productLastQuoteMap.set(item.productId, qDate);
@@ -736,7 +896,7 @@ export const getPriceHubDashboardStats = (filters?: {
     // Gather all quote items for this product sorted by date
     const itemsWithDate: { item: QuotationItem; quote: SupplierQuotation }[] = [];
     quotations.forEach((q) => {
-      q.items.forEach((item) => {
+      (q.items || []).forEach((item) => {
         if (item.productId === p.id) {
           itemsWithDate.push({ item, quote: q });
         }
@@ -778,7 +938,7 @@ export const getPriceHubDashboardStats = (filters?: {
     let lowestSupplierId: string | null = null;
 
     quotations.forEach((q) => {
-      q.items.forEach((item) => {
+      (q.items || []).forEach((item) => {
         if (item.productId === p.id) {
           supplierTotalQuotesMap.set(q.supplierId, (supplierTotalQuotesMap.get(q.supplierId) || 0) + 1);
           if (item.netPricePerUnit < lowestNet) {
@@ -833,29 +993,54 @@ export const savePriceProduct = (
 ): PriceProduct => {
   const products = getPriceProducts();
   const nowStr = new Date().toISOString();
+  const actor = productData.createdBy?.trim() || staffName;
 
   if (productData.id) {
     // Edit existing product
     const index = products.findIndex((p) => p.id === productData.id);
     if (index !== -1) {
       const old = products[index];
-      const updated: PriceProduct = {
+      const nextCode =
+        productData.code?.trim() ||
+        productData.internalCode?.trim() ||
+        old.internalCode ||
+        old.code ||
+        'KDT-PR-000';
+      const nextSpecs =
+        productData.specifications?.trim() ||
+        productData.specification?.trim() ||
+        old.specifications;
+      const nextImage = productData.image || productData.imageUrl || old.image;
+      const nextAttach =
+        productData.attachmentUrl || productData.technicalDocUrl || old.attachmentUrl;
+
+      const updated = normalizePriceProduct({
         ...old,
         ...productData,
-        model: productData.model?.trim() || old.model || '',
-        specifications: productData.specifications?.trim() || productData.specification?.trim() || old.specifications,
+        internalCode: nextCode,
+        code: nextCode,
+        name: productData.name.trim(),
+        model: productData.model?.trim() ?? old.model ?? '',
+        brand: productData.brand?.trim() || old.brand || 'Chính hãng',
+        specifications: nextSpecs,
+        specification: nextSpecs,
+        image: nextImage,
+        imageUrl: nextImage,
+        attachmentUrl: nextAttach,
+        technicalDocUrl: nextAttach,
         unit: productData.unit?.trim() || old.unit || 'Cái',
         category: productData.category?.trim() || old.category || 'Khác',
         updatedAt: nowStr,
-      };
+      });
       products[index] = updated;
       savePriceProducts(products);
+      syncDocToFirestore('priceProducts', updated.id, updated);
 
       addAuditLog({
         productId: updated.id,
         action: 'update',
         description: `Chỉnh sửa thông tin sản phẩm hỏi giá: ${updated.name}`,
-        changedBy: staffName,
+        changedBy: actor,
         oldValues: old,
         newValues: updated,
       });
@@ -866,46 +1051,58 @@ export const savePriceProduct = (
 
   // Generate internal code KDT-PR-XXX
   const maxNum = products.reduce((max, p) => {
-    const match = p.internalCode?.match(/KDT-PR-(\d+)/);
+    const match = (p.internalCode || p.code)?.match(/KDT-PR-(\d+)/);
     if (match) {
       const num = parseInt(match[1], 10);
       return num > max ? num : max;
     }
     return max;
   }, 0);
-  const nextCode = `KDT-PR-${String(maxNum + 1).padStart(3, '0')}`;
+  const nextCode =
+    productData.code?.trim() ||
+    productData.internalCode?.trim() ||
+    `KDT-PR-${String(maxNum + 1).padStart(3, '0')}`;
 
-  const newProd: PriceProduct = {
+  const specs = productData.specifications?.trim() || productData.specification?.trim() || undefined;
+  const img = productData.image || productData.imageUrl || undefined;
+  const att = productData.attachmentUrl || productData.technicalDocUrl || undefined;
+
+  const newProd = normalizePriceProduct({
     id: `pr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     internalCode: nextCode,
+    code: nextCode,
     name: productData.name.trim(),
     model: productData.model?.trim() || '',
     brand: productData.brand?.trim() || 'Chính hãng',
     origin: productData.origin?.trim() || undefined,
-    specifications: productData.specifications?.trim() || productData.specification?.trim() || undefined,
+    specifications: specs,
+    specification: specs,
     packingSpec: productData.packingSpec?.trim() || undefined,
     unit: productData.unit?.trim() || 'Cái',
     category: productData.category?.trim() || 'Khác',
-    image: productData.image || productData.imageUrl || undefined,
-    attachmentUrl: productData.attachmentUrl || productData.technicalDocUrl || undefined,
+    image: img,
+    imageUrl: img,
+    attachmentUrl: att,
+    technicalDocUrl: att,
     attachmentName: productData.attachmentName || undefined,
     notes: productData.notes?.trim() || undefined,
-    createdBy: staffName,
+    createdBy: actor,
     createdAt: nowStr,
     updatedAt: nowStr,
     linkedInventoryProductId: productData.linkedInventoryProductId || undefined,
     linkedInventoryProductName: productData.linkedInventoryProductName || undefined,
     linkedInventoryProductSku: productData.linkedInventoryProductSku || undefined,
-  };
+  });
 
   products.unshift(newProd);
   savePriceProducts(products);
+  syncDocToFirestore('priceProducts', newProd.id, newProd);
 
   addAuditLog({
     productId: newProd.id,
     action: 'create',
     description: `Thêm sản phẩm hỏi giá mới: ${newProd.name} (${newProd.internalCode})`,
-    changedBy: staffName,
+    changedBy: actor,
     newValues: newProd,
   });
 
@@ -920,6 +1117,7 @@ export const deletePriceProduct = (id: string, staffName: string = 'Nhân viên 
   const target = products[index];
   products.splice(index, 1);
   savePriceProducts(products);
+  deleteDocFromFirestore('priceProducts', id);
 
   addAuditLog({
     productId: id,
@@ -953,14 +1151,20 @@ export const mergePriceProducts = (
   let updatedCount = 0;
 
   quotations.forEach((q) => {
-    q.items.forEach((item) => {
+    let qChanged = false;
+    (q.items || []).forEach((item) => {
       if (item.productId === sourceProductId) {
         item.productId = targetProductId;
         item.productName = target.name;
         item.productModel = target.model;
         updatedCount++;
+        qChanged = true;
       }
     });
+    if (qChanged) {
+      q.updatedAt = new Date().toISOString();
+      syncDocToFirestore('supplierQuotations', q.id, q);
+    }
   });
 
   saveQuotations(quotations);
@@ -968,6 +1172,7 @@ export const mergePriceProducts = (
   // Remove source product
   const remaining = products.filter((p) => p.id !== sourceProductId);
   savePriceProducts(remaining);
+  deleteDocFromFirestore('priceProducts', sourceProductId);
 
   addAuditLog({
     productId: targetProductId,
@@ -998,6 +1203,7 @@ export const linkPriceProductToInventory = (
   prod.updatedAt = new Date().toISOString();
 
   savePriceProducts(products);
+  syncDocToFirestore('priceProducts', prod.id, prod);
 
   addAuditLog({
     productId: priceProductId,
@@ -1029,20 +1235,69 @@ export const saveSupplier = (
     const index = suppliers.findIndex((s) => s.id === supplierData.id);
     if (index !== -1) {
       const old = suppliers[index];
-      const updated: Supplier = {
+      const nextName = supplierData.name.trim();
+      const nextCode = supplierData.code?.trim().toUpperCase() || old.code;
+      const groups = supplierData.productGroups || supplierData.categories || old.productGroups || [];
+
+      const updated = normalizeSupplier({
         ...old,
         ...supplierData,
-        productGroups: supplierData.productGroups || supplierData.categories || old.productGroups || [],
-        categories: supplierData.categories || supplierData.productGroups || old.categories || [],
+        code: nextCode,
+        name: nextName,
+        productGroups: groups,
+        categories: groups,
         updatedAt: nowStr,
-      };
+      });
       suppliers[index] = updated;
       saveSuppliers(suppliers);
+      syncDocToFirestore('suppliers', updated.id, updated);
+
+      // Propagate NPP name/code/contact changes across all linked quotations & warehouse products
+      const nameChanged = old.name.trim() !== updated.name.trim();
+      const codeChanged = old.code.trim() !== updated.code.trim();
+      if (nameChanged || codeChanged) {
+        const quotations = getQuotations();
+        let quoteUpdated = false;
+        const nextQuotes = quotations.map((q) => {
+          if (
+            q.supplierId === updated.id ||
+            (q.supplierName && q.supplierName.trim().toLowerCase() === old.name.trim().toLowerCase())
+          ) {
+            quoteUpdated = true;
+            const nextQ: SupplierQuotation = {
+              ...q,
+              supplierId: updated.id,
+              supplierName: updated.name,
+              supplierCode: updated.code,
+              supplierContact: updated.contactPerson || q.supplierContact,
+              supplierPhone: updated.phone || q.supplierPhone,
+              updatedAt: nowStr,
+            };
+            syncDocToFirestore('supplierQuotations', nextQ.id, nextQ);
+            return nextQ;
+          }
+          return q;
+        });
+        if (quoteUpdated) {
+          saveQuotations(nextQuotes);
+        }
+
+        if (nameChanged) {
+          try {
+            renameDistributorAcrossApp(old.name, updated.name);
+          } catch (e) {
+            console.warn('Could not rename distributor across warehouse:', e);
+          }
+        }
+      }
 
       addAuditLog({
         supplierId: updated.id,
         action: 'update',
-        description: `Chỉnh sửa thông tin nhà cung cấp: ${updated.name}`,
+        description:
+          old.name !== updated.name
+            ? `Đổi tên nhà cung cấp "${old.name}" thành "${updated.name}" (${updated.code}) và đồng bộ báo giá liên quan`
+            : `Chỉnh sửa thông tin nhà cung cấp: ${updated.name}`,
         changedBy: staffName,
         oldValues: old,
         newValues: updated,
@@ -1054,16 +1309,17 @@ export const saveSupplier = (
 
   // Generate code NCC-XXX
   const maxNum = suppliers.reduce((max, s) => {
-    const match = s.code?.match(/NCC-(\d+)/);
+    const match = s.code?.match(/(?:NCC|NPP)-(\d+)/);
     if (match) {
       const num = parseInt(match[1], 10);
       return num > max ? num : max;
     }
     return max;
   }, 0);
-  const nextCode = `NCC-${String(maxNum + 1).padStart(3, '0')}`;
+  const nextCode = `NPP-${String(maxNum + 1).padStart(3, '0')}`;
 
-  const newSup: Supplier = {
+  const groups = supplierData.productGroups || supplierData.categories || [];
+  const newSup = normalizeSupplier({
     id: `sup-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
     code: supplierData.code?.trim().toUpperCase() || nextCode,
     name: supplierData.name.trim(),
@@ -1072,17 +1328,18 @@ export const saveSupplier = (
     email: supplierData.email?.trim() || undefined,
     address: supplierData.address?.trim() || undefined,
     website: supplierData.website?.trim() || undefined,
-    productGroups: supplierData.productGroups || supplierData.categories || [],
-    categories: supplierData.categories || supplierData.productGroups || [],
+    productGroups: groups,
+    categories: groups,
     paymentTerms: supplierData.paymentTerms?.trim() || undefined,
     notes: supplierData.notes?.trim() || undefined,
     isActive: supplierData.isActive !== undefined ? supplierData.isActive : true,
     createdAt: nowStr,
     updatedAt: nowStr,
-  };
+  });
 
   suppliers.unshift(newSup);
   saveSuppliers(suppliers);
+  syncDocToFirestore('suppliers', newSup.id, newSup);
 
   addAuditLog({
     supplierId: newSup.id,
@@ -1103,6 +1360,7 @@ export const deactivateSupplier = (id: string, staffName: string = 'Nhân viên 
   suppliers[index].isActive = false;
   suppliers[index].updatedAt = new Date().toISOString();
   saveSuppliers(suppliers);
+  syncDocToFirestore('suppliers', suppliers[index].id, suppliers[index]);
 
   addAuditLog({
     supplierId: id,
@@ -1114,9 +1372,40 @@ export const deactivateSupplier = (id: string, staffName: string = 'Nhân viên 
   return true;
 };
 
+export const deleteSupplierPermanent = (
+  id: string,
+  staffName: string = 'Nhân viên Sale'
+): boolean => {
+  const suppliers = getSuppliers();
+  const index = suppliers.findIndex((s) => s.id === id);
+  if (index === -1) return false;
+
+  const target = suppliers[index];
+  suppliers.splice(index, 1);
+  saveSuppliers(suppliers);
+  deleteDocFromFirestore('suppliers', id);
+
+  addAuditLog({
+    supplierId: id,
+    action: 'delete',
+    description: `Xóa nhà cung cấp: ${target.name} (${target.code})`,
+    changedBy: staffName,
+    oldValues: target,
+  });
+
+  return true;
+};
+
 // ========================================================
 // 7. MODULE D & E – QUOTATIONS CRUD, AUDIT & HISTORY
 // ========================================================
+
+const safeDateISOString = (dateStr?: string): string => {
+  if (!dateStr) return new Date().toISOString();
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return new Date().toISOString();
+  return d.toISOString();
+};
 
 export const saveQuotation = (
   quotationData: Omit<SupplierQuotation, 'id' | 'createdAt' | 'updatedAt' | 'quotationCode'> & {
@@ -1127,11 +1416,20 @@ export const saveQuotation = (
 ): SupplierQuotation => {
   const quotations = getQuotations();
   const nowStr = new Date().toISOString();
+  const safeQuoteDate = quotationData.quoteDate
+    ? quotationData.quoteDate.slice(0, 10)
+    : nowStr.slice(0, 10);
+  const safeExpiry = quotationData.expiryDate || quotationData.validUntil;
+  const safeDeliveryMethod = quotationData.deliveryMethod || quotationData.deliveryTerms;
 
   // Normalize items and compute calculated net costs
-  const processedItems: QuotationItem[] = quotationData.items.map((item, idx) => {
+  const processedItems: QuotationItem[] = (quotationData.items || []).map((item, idx) => {
+    const shippingFee = item.shippingFee !== undefined ? item.shippingFee : item.freightCost;
+    const otherFees = item.otherFees !== undefined ? item.otherFees : item.otherCost;
+    const deliveryDays = item.deliveryDays !== undefined ? item.deliveryDays : item.leadTimeDays;
+
     const net = calculateNetPrice({
-      quotedPrice: item.quotedPrice,
+      quotedPrice: item.quotedPrice || 0,
       discountPercent: item.discountPercent,
       discountAmount: item.discountAmount,
       giftValue: item.giftValue,
@@ -1141,16 +1439,24 @@ export const saveQuotation = (
     const totalEst = calculateTotalEstimatedCost({
       netPricePerUnit: net,
       vatPercent: item.vatPercent,
-      shippingFee: item.shippingFee,
-      otherFees: item.otherFees,
+      shippingFee,
+      otherFees,
     });
 
     return {
       ...item,
       id: item.id || `qi-${Date.now()}-${idx}-${Math.floor(Math.random() * 1000)}`,
       minQuantity: Math.max(1, item.minQuantity || 1),
+      shippingFee,
+      freightCost: shippingFee,
+      otherFees,
+      otherCost: otherFees,
+      deliveryDays,
+      leadTimeDays: deliveryDays,
       netPricePerUnit: net,
+      netPrice: net,
       totalEstimatedCost: totalEst,
+      estimatedTotalCost: totalEst,
       stockStatus: item.stockStatus || 'in_stock',
     };
   });
@@ -1160,21 +1466,27 @@ export const saveQuotation = (
     const index = quotations.findIndex((q) => q.id === quotationData.id);
     if (index !== -1) {
       const old = quotations[index];
-      const updated: SupplierQuotation = {
+      const updated = normalizeQuotation({
         ...old,
         ...quotationData,
-        items: processedItems,
+        quoteDate: safeQuoteDate,
+        expiryDate: safeExpiry ? safeDateISOString(safeExpiry).slice(0, 10) : old.expiryDate,
+        validUntil: safeExpiry ? safeDateISOString(safeExpiry).slice(0, 10) : old.validUntil,
+        deliveryMethod: safeDeliveryMethod || old.deliveryMethod,
+        deliveryTerms: safeDeliveryMethod || old.deliveryTerms,
+        items: processedItems.map((it) => ({ ...it, quotationId: old.id })),
         updatedAt: nowStr,
-      };
+      });
       quotations[index] = updated;
       saveQuotations(quotations);
+      syncDocToFirestore('supplierQuotations', updated.id, updated);
 
       addAuditLog({
         quotationId: updated.id,
         supplierId: updated.supplierId,
         action: 'update',
         description: `Chỉnh sửa báo giá ${updated.quotationCode} từ NCC ${updated.supplierName} (${updated.items.length} sản phẩm)`,
-        changedBy: staffName,
+        changedBy: quotationData.createdBy || staffName,
         oldValues: old,
         newValues: updated,
       });
@@ -1195,28 +1507,35 @@ export const saveQuotation = (
     return max;
   }, 0);
   const nextCode = quotationData.quotationCode || `BG-${currentYear}-${String(maxNum + 1).padStart(3, '0')}`;
+  const newId = `quote-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
 
-  const newQuote: SupplierQuotation = {
+  const newQuote = normalizeQuotation({
     ...quotationData,
-    id: `quote-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    id: newId,
     quotationCode: nextCode,
-    items: processedItems,
+    quoteDate: safeQuoteDate,
+    expiryDate: safeExpiry ? safeDateISOString(safeExpiry).slice(0, 10) : undefined,
+    validUntil: safeExpiry ? safeDateISOString(safeExpiry).slice(0, 10) : undefined,
+    deliveryMethod: safeDeliveryMethod,
+    deliveryTerms: safeDeliveryMethod,
+    items: processedItems.map((it) => ({ ...it, quotationId: newId })),
     currency: quotationData.currency || 'VNĐ',
     status: quotationData.status || 'valid',
     createdBy: quotationData.createdBy || staffName,
     createdAt: nowStr,
     updatedAt: nowStr,
-  };
+  });
 
   quotations.unshift(newQuote);
   saveQuotations(quotations);
+  syncDocToFirestore('supplierQuotations', newQuote.id, newQuote);
 
   addAuditLog({
     quotationId: newQuote.id,
     supplierId: newQuote.supplierId,
     action: 'create',
     description: `Tạo báo giá mới ${newQuote.quotationCode} từ NCC ${newQuote.supplierName} (Ngày: ${newQuote.quoteDate}, ${newQuote.items.length} sản phẩm)`,
-    changedBy: staffName,
+    changedBy: newQuote.createdBy || staffName,
     newValues: newQuote,
   });
 
@@ -1289,7 +1608,7 @@ export const getProductPriceComparison = (
       updatedAt: q.updatedAt,
     };
 
-    q.items.forEach((item) => {
+    (q.items || []).forEach((item) => {
       if (item.productId === productId) {
         matches.push({ quote: q, item, supplier: sup });
       }
@@ -1412,7 +1731,7 @@ export const searchFastPriceHub = (
         updatedAt: q.updatedAt,
       };
 
-      q.items.forEach((item) => {
+      (q.items || []).forEach((item) => {
         if (item.productId === p.id) {
           matches.push({ q, item, supplier: sup });
         }
@@ -1775,7 +2094,7 @@ export const getSupplierStats = (
   const supplierQ = allQ.filter((q) => q.supplierId === supplierId);
   const prodIds = new Set<string>();
   supplierQ.forEach((q) => {
-    q.items.forEach((it) => prodIds.add(it.productId));
+    (q.items || []).forEach((it) => prodIds.add(it.productId));
   });
 
   return {
@@ -1795,24 +2114,86 @@ export const updateSupplierQuotationWithAudit = (
   if (index === -1) return null;
 
   const old = quotations[index];
-  const updated: SupplierQuotation = {
+  const nextItems: QuotationItem[] = (updates.items || old.items || []).map((item, idx) => {
+    const minQty = Math.max(1, item.minQuantity || 1);
+    const shippingFee = item.shippingFee !== undefined ? item.shippingFee : item.freightCost;
+    const otherFees = item.otherFees !== undefined ? item.otherFees : item.otherCost;
+    const net = calculateNetPrice({
+      quotedPrice: item.quotedPrice || 0,
+      discountPercent: item.discountPercent,
+      discountAmount: item.discountAmount,
+      giftValue: item.giftValue,
+      minQuantity: minQty,
+    });
+    const totalEst = calculateTotalEstimatedCost({
+      netPricePerUnit: net,
+      vatPercent: item.vatPercent,
+      shippingFee,
+      otherFees,
+    });
+    return {
+      ...item,
+      id: item.id || `qi-${Date.now()}-${idx}`,
+      quotationId,
+      minQuantity: minQty,
+      netPricePerUnit: net,
+      netPrice: net,
+      totalEstimatedCost: totalEst,
+      estimatedTotalCost: totalEst,
+    };
+  });
+
+  const updated = normalizeQuotation({
     ...old,
     ...updates,
+    items: nextItems,
     updatedAt: new Date().toISOString(),
-  };
+  });
 
   quotations[index] = updated;
   saveQuotations(quotations);
+  syncDocToFirestore('supplierQuotations', updated.id, updated);
 
   addAuditLog({
     quotationId,
     supplierId: updated.supplierId,
     action: 'update',
-    description: `Cập nhật báo giá đợt #${updated.id.slice(0, 8)} (${updated.supplierName}): ${reason}`,
+    description: `Cập nhật báo giá ${updated.quotationCode || `#${updated.id.slice(0, 8)}`} (${updated.supplierName}): ${reason}`,
     changedBy: staffName,
+    reason,
+    fieldChanged: 'Giá / Điều kiện báo giá',
+    oldValue: `${(old.items || []).length} dòng báo giá`,
+    newValue: `${(updated.items || []).length} dòng báo giá`,
     oldValues: old,
     newValues: updated,
   });
 
   return updated;
+};
+
+export const deleteSupplierQuotation = (
+  quotationId: string,
+  reason: string = 'Xóa báo giá không còn sử dụng',
+  staffName: string = 'Nhân viên Sale'
+): boolean => {
+  const quotations = getQuotations();
+  const index = quotations.findIndex((q) => q.id === quotationId);
+  if (index === -1) return false;
+
+  const target = quotations[index];
+  quotations.splice(index, 1);
+  saveQuotations(quotations);
+  deleteDocFromFirestore('supplierQuotations', quotationId);
+
+  addAuditLog({
+    quotationId,
+    supplierId: target.supplierId,
+    action: 'delete',
+    description: `Xóa báo giá ${target.quotationCode || `#${target.id.slice(0, 8)}`} từ ${target.supplierName}: ${reason}`,
+    changedBy: staffName,
+    reason,
+    oldValues: target,
+  });
+
+  return true;
 };

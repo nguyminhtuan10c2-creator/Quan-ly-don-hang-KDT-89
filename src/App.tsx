@@ -26,10 +26,52 @@ import { DataManagementModal } from './components/DataManagementModal';
 import { DeliverySchedule } from './components/DeliverySchedule';
 import { PriceLookup } from './components/PriceLookup';
 import { KdtPriceHub } from './components/pricehub/KdtPriceHub';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { initRealtimeFirestoreSync } from './services/firebaseService';
+import { ChevronLeft } from 'lucide-react';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<string>('dashboard');
+  const [tabHistory, setTabHistory] = useState<string[]>(['dashboard']);
+
+  const handleNavigate = (tab: string) => {
+    if (tab === activeTab) return;
+    setTabHistory((prev) => [...prev, tab]);
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleBack = () => {
+    if (selectedOrderForDetail) {
+      setSelectedOrderForDetail(null);
+      return;
+    }
+    if (selectedOrderForSlip) {
+      setSelectedOrderForSlip(null);
+      return;
+    }
+    if (isDataModalOpen) {
+      setIsDataModalOpen(false);
+      return;
+    }
+    if (editingOrder) {
+      setEditingOrder(null);
+      setActiveTab('orders');
+      return;
+    }
+
+    if (tabHistory.length > 1) {
+      const newHistory = [...tabHistory];
+      newHistory.pop();
+      const prevTab = newHistory[newHistory.length - 1];
+      setTabHistory(newHistory);
+      setActiveTab(prevTab);
+    } else {
+      setActiveTab('dashboard');
+      setTabHistory(['dashboard']);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const [products, setProducts] = useState<Product[]>(getProducts());
   const [orders, setOrders] = useState<Order[]>(getOrders());
@@ -83,26 +125,29 @@ export default function App() {
   const handleStartEditOrder = (order: Order) => {
     setEditingOrder(order);
     setSelectedOrderForDetail(null);
-    setActiveTab('create-order');
+    handleNavigate('create-order');
   };
 
   const handleCancelEdit = () => {
     setEditingOrder(null);
-    setActiveTab('orders');
+    handleNavigate('orders');
   };
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 font-sans flex flex-col selection:bg-blue-500 selection:text-white overflow-x-hidden w-full max-w-full">
-      {/* Top Header */}
+      {/* Top Header with Back Navigation */}
       <Header
-        onNavigate={(tab) => setActiveTab(tab)}
+        onNavigate={handleNavigate}
         onOpenDataManagement={() => setIsDataModalOpen(true)}
+        canGoBack={activeTab !== 'dashboard' || tabHistory.length > 1}
+        onBack={handleBack}
+        activeTab={activeTab}
       />
 
       {/* Main Tab Navigation (Desktop only) */}
       <Navigation
         activeTab={activeTab}
-        onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectTab={handleNavigate}
         pendingCount={pendingCount}
         lowStockCount={lowStockCount}
         unpaidDebtCount={unpaidDebtCount}
@@ -115,7 +160,7 @@ export default function App() {
             products={products}
             orders={orders}
             bonusSummaries={bonusSummaries}
-            onNavigate={(tab) => setActiveTab(tab)}
+            onNavigate={handleNavigate}
             onViewOrder={(order) => setSelectedOrderForDetail(order)}
             onPrintSlip={(order) => setSelectedOrderForSlip(order)}
           />
@@ -126,7 +171,7 @@ export default function App() {
             orders={orders}
             products={products}
             staffList={getStaff()}
-            onNavigateToDebt={() => setActiveTab('debt-management')}
+            onNavigateToDebt={() => handleNavigate('debt-management')}
             onViewOrderDetail={(order) => setSelectedOrderForDetail(order)}
           />
         )}
@@ -134,7 +179,7 @@ export default function App() {
         {activeTab === 'debt-management' && (
           <DebtManagement
             orders={orders}
-            onNavigateToRevenue={() => setActiveTab('revenue-report')}
+            onNavigateToRevenue={() => handleNavigate('revenue-report')}
             onViewOrderDetail={(order) => setSelectedOrderForDetail(order)}
           />
         )}
@@ -144,27 +189,30 @@ export default function App() {
             products={products}
             categories={categories}
             brands={brands}
-            onNavigateToMasterData={() => setActiveTab('master-data')}
+            onNavigateToMasterData={() => handleNavigate('master-data')}
+            onNavigateBack={handleBack}
           />
         )}
 
         {activeTab === 'kdt-price-hub' && (
           <KdtPriceHub
             inventoryProducts={products}
-            onNavigateToInventory={() => setActiveTab('inventory')}
+            onNavigateToInventory={() => handleNavigate('inventory')}
             onNavigateToCreateOrder={(prodName) => {
-              setActiveTab('create-order');
+              handleNavigate('create-order');
             }}
+            onNavigateBack={handleBack}
           />
         )}
 
         {activeTab === 'price-lookup' && (
           <PriceLookup
             products={products}
-            onNavigateToInventory={() => setActiveTab('inventory')}
+            onNavigateToInventory={() => handleNavigate('inventory')}
             onNavigateToCreateOrder={(prod) => {
-              setActiveTab('create-order');
+              handleNavigate('create-order');
             }}
+            onNavigateBack={handleBack}
           />
         )}
 
@@ -182,7 +230,7 @@ export default function App() {
             onOrderCreated={handleOrderCreatedFromForm}
             onNavigateToOrders={() => {
               setEditingOrder(null);
-              setActiveTab('orders');
+              handleNavigate('orders');
             }}
             editingOrder={editingOrder}
             onCancelEdit={handleCancelEdit}
@@ -196,7 +244,7 @@ export default function App() {
             onSelectOrderForDetail={(order) => setSelectedOrderForDetail(order)}
             onEditOrder={handleStartEditOrder}
             onOpenDataManagement={() => setIsDataModalOpen(true)}
-            onNavigateToDeliverySchedule={() => setActiveTab('delivery-schedule')}
+            onNavigateToDeliverySchedule={() => handleNavigate('delivery-schedule')}
           />
         )}
 
@@ -238,10 +286,24 @@ export default function App() {
         />
       )}
 
+      {/* Mobile Floating Back Button - Quick one-thumb back navigation on phone */}
+      {activeTab !== 'dashboard' && (
+        <button
+          type="button"
+          onClick={handleBack}
+          className="md:hidden fixed bottom-20 left-3 z-30 flex items-center space-x-1.5 px-3.5 py-2.5 bg-slate-900/95 hover:bg-slate-800 text-white text-xs font-black rounded-full shadow-2xl border border-blue-500/50 backdrop-blur-md active:scale-90 transition-transform cursor-pointer ring-2 ring-blue-500/20"
+          style={{ boxShadow: '0 8px 24px -4px rgba(0, 0, 0, 0.6)' }}
+          aria-label="Quay lại"
+        >
+          <ChevronLeft className="w-4 h-4 text-blue-400 stroke-[3]" />
+          <span>Quay lại</span>
+        </button>
+      )}
+
       {/* Mobile Sticky Bottom Navigation (Mobile screens < 768px: 360px-430px) */}
       <MobileBottomNav
         activeTab={activeTab}
-        onSelectTab={(tab) => setActiveTab(tab)}
+        onSelectTab={handleNavigate}
         pendingCount={pendingCount}
         lowStockCount={lowStockCount}
         unpaidDebtCount={unpaidDebtCount}
@@ -252,6 +314,9 @@ export default function App() {
       <footer className="hidden md:block bg-white border-t border-slate-200 py-4 text-center text-xs text-slate-500 no-print">
         <p>© 2026 OrderManager - Hệ thống Quản lý Đơn hàng, Tồn kho & Thưởng Kích hoạt Bảo hành KDT-89</p>
       </footer>
+
+      {/* Offline / Connectivity Status Toast */}
+      <OfflineIndicator />
     </div>
   );
 }

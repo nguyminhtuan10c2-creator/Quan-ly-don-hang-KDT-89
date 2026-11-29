@@ -18,6 +18,7 @@ import {
   X,
   Download,
   AlertCircle,
+  Trash2,
 } from 'lucide-react';
 import {
   SupplierQuotation,
@@ -29,10 +30,13 @@ import {
 import {
   getQuotationAuditLogs,
   updateSupplierQuotationWithAudit,
+  deleteSupplierQuotation,
   formatVNDCurrency,
   formatDateTimeVI,
   calculateQuotationItemNetPrice,
+  calculateItemEstimatedCost,
 } from '../../services/priceHubService';
+import { getActiveStaff } from '../../services/storageService';
 
 interface PriceHubHistoryProps {
   quotations: SupplierQuotation[];
@@ -57,12 +61,24 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
   // Selected quotation detail modal
   const [selectedQuotation, setSelectedQuotation] = useState<SupplierQuotation | null>(null);
 
+  const activeStaffName = getActiveStaff()?.employeeName || 'Sale KDT';
+
+  // Inline feedback banner
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: 'error' | 'success';
+    message: string;
+  } | null>(null);
+
   // Edit quote modal with Audit Log
   const [editingQuotation, setEditingQuotation] = useState<SupplierQuotation | null>(null);
   const [editReason, setEditReason] = useState('');
   const [modifiedItems, setModifiedItems] = useState<QuotationItem[]>([]);
   const [modifiedNotes, setModifiedNotes] = useState('');
-  const [editorName, setEditorName] = useState('Sale KDT');
+  const [editorName, setEditorName] = useState(activeStaffName);
+
+  // Delete confirmation modal
+  const [deletingQuotation, setDeletingQuotation] = useState<SupplierQuotation | null>(null);
+  const [deleteReason, setDeleteReason] = useState('Báo giá nhập nhầm hoặc không còn hiệu lực');
 
   // Audit Log viewer
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
@@ -90,6 +106,7 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
           !qTerm ||
           q.supplierName.toLowerCase().includes(qTerm) ||
           (q.supplierCode && q.supplierCode.toLowerCase().includes(qTerm)) ||
+          (q.quotationCode && q.quotationCode.toLowerCase().includes(qTerm)) ||
           (q.items || []).some(
             (it) =>
               it.productName.toLowerCase().includes(qTerm) ||
@@ -108,7 +125,7 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
     setModifiedItems(JSON.parse(JSON.stringify(quote.items || [])));
     setModifiedNotes(quote.notes || '');
     setEditReason('Nhà cung cấp đính chính lại giá chiết khấu');
-    setEditorName('Sale KDT');
+    setEditorName(activeStaffName);
   };
 
   const handleItemPriceChange = (index: number, field: string, value: any) => {
@@ -116,14 +133,29 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
       const copy = [...prev];
       const item = { ...copy[index], [field]: value };
 
-      if (field === 'quotedPrice' || field === 'discountPercent' || field === 'discountAmount' || field === 'giftValue') {
-        item.netPrice = calculateQuotationItemNetPrice({
+      if (
+        field === 'quotedPrice' ||
+        field === 'discountPercent' ||
+        field === 'discountAmount' ||
+        field === 'giftValue'
+      ) {
+        const net = calculateQuotationItemNetPrice({
           quotedPrice: item.quotedPrice,
           discountPercent: item.discountPercent,
           discountAmount: item.discountAmount,
           giftValue: item.giftValue,
           minQuantity: item.minQuantity,
         });
+        const estCost = calculateItemEstimatedCost({
+          netPrice: net,
+          vatPercent: item.vatPercent,
+          freightCost: item.freightCost ?? item.shippingFee,
+          otherCost: item.otherCost ?? item.otherFees,
+        });
+        item.netPrice = net;
+        item.netPricePerUnit = net;
+        item.estimatedTotalCost = estCost;
+        item.totalEstimatedCost = estCost;
       }
 
       copy[index] = item;
@@ -135,7 +167,10 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
     e.preventDefault();
     if (!editingQuotation) return;
     if (!editReason.trim()) {
-      alert('Bắt buộc phải nhập Lý do chỉnh sửa để ghi vào Audit Log!');
+      setFeedbackBanner({
+        type: 'error',
+        message: 'Bắt buộc phải nhập Lý do chỉnh sửa để ghi vào Audit Log!',
+      });
       return;
     }
 
@@ -145,13 +180,34 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
         items: modifiedItems,
         notes: modifiedNotes.trim() || undefined,
       },
-      editorName || 'Sale KDT',
+      editorName.trim() || activeStaffName,
       editReason.trim()
     );
 
     if (updated) {
-      alert('Đã cập nhật báo giá và ghi nhận vết thay đổi trong Audit Log!');
       setEditingQuotation(null);
+      setFeedbackBanner({
+        type: 'success',
+        message: 'Đã cập nhật báo giá và ghi nhận vết thay đổi trong Audit Log!',
+      });
+      onRefresh();
+    }
+  };
+
+  const handleConfirmDeleteQuotation = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletingQuotation) return;
+    const ok = deleteSupplierQuotation(
+      deletingQuotation.id,
+      activeStaffName,
+      deleteReason.trim() || 'Xóa báo giá'
+    );
+    if (ok) {
+      setFeedbackBanner({
+        type: 'success',
+        message: `Đã xóa báo giá #${deletingQuotation.quotationCode || deletingQuotation.id.slice(0, 8)} của ${deletingQuotation.supplierName}.`,
+      });
+      setDeletingQuotation(null);
       onRefresh();
     }
   };
@@ -167,11 +223,12 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
 
     filteredQuotations.forEach((q) => {
       (q.items || []).forEach((it) => {
-        csv += `"${q.id}","${formatDateTimeVI(q.quoteDate)}","${q.supplierName}","${
+        const netVal = it.netPrice ?? it.netPricePerUnit ?? 0;
+        csv += `"${q.quotationCode || q.id}","${formatDateTimeVI(q.quoteDate)}","${q.supplierName}","${
           q.supplierCode || ''
         }","${q.createdBy}","${it.productName}","${it.productModel || ''}",${it.quotedPrice},${
           it.discountPercent || 0
-        },${it.netPrice},"${it.stockStatus}","${it.notes || ''}"\n`;
+        },${netVal},"${it.stockStatus}","${it.notes || ''}"\n`;
       });
     });
 
@@ -211,6 +268,32 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
           Xuất file CSV lịch sử
         </button>
       </div>
+
+      {feedbackBanner && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 ${
+            feedbackBanner.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedbackBanner.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedbackBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="p-1 opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
@@ -294,7 +377,7 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-mono text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
-                    #{q.id.slice(0, 8)}
+                    #{q.quotationCode || q.id.slice(0, 8)}
                   </span>
                   <div className="flex items-center gap-1.5 font-bold text-slate-900 text-sm">
                     <Building2 className="w-4 h-4 text-blue-600" />
@@ -305,7 +388,7 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 text-xs text-slate-500">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                   <span className="flex items-center gap-1">
                     <Calendar className="w-3.5 h-3.5 text-slate-400" />
                     {formatDateTimeVI(q.quoteDate)}
@@ -335,6 +418,19 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
                   >
                     <Edit3 className="w-3.5 h-3.5 text-slate-600" />
                     Sửa
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeletingQuotation(q);
+                      setDeleteReason('Báo giá nhập nhầm hoặc không còn hiệu lực');
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 px-2 py-1 rounded-lg transition-colors cursor-pointer"
+                    title="Xóa báo giá"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                    Xóa
                   </button>
                 </div>
               </div>
@@ -369,22 +465,22 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
                           {it.discountAmount ? `+ ${formatVNDCurrency(it.discountAmount)}` : ''}
                         </td>
                         <td className="py-2 px-2 text-right font-black text-emerald-600 text-sm">
-                          {formatVNDCurrency(it.netPrice)}
+                          {formatVNDCurrency(it.netPrice ?? it.netPricePerUnit)}
                         </td>
                         <td className="py-2 px-2 text-center">
                           <span
                             className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
                               it.stockStatus === 'in_stock'
                                 ? 'bg-emerald-50 text-emerald-700'
-                                : it.stockStatus === 'pre_order'
+                                : it.stockStatus === 'pre_order' || it.stockStatus === 'order'
                                 ? 'bg-amber-50 text-amber-700'
                                 : 'bg-rose-50 text-rose-700'
                             }`}
                           >
                             {it.stockStatus === 'in_stock'
                               ? 'Có sẵn'
-                              : it.stockStatus === 'pre_order'
-                              ? `Đặt hàng (${it.leadTimeDays || 3}d)`
+                              : it.stockStatus === 'pre_order' || it.stockStatus === 'order'
+                              ? `Đặt hàng (${it.leadTimeDays ?? it.deliveryDays ?? 3}d)`
                               : 'Hết hàng'}
                           </span>
                         </td>
@@ -411,9 +507,11 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
               <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500 pt-2 border-t border-slate-100">
                 <div className="flex items-center gap-4 flex-wrap">
                   {q.paymentTerms && <span>Thanh toán: <strong className="text-slate-700">{q.paymentTerms}</strong></span>}
-                  {q.deliveryTerms && <span>Giao hàng: <strong className="text-slate-700">{q.deliveryTerms}</strong></span>}
-                  {q.validUntil && (
-                    <span>Hạn báo giá: <strong className="text-slate-700">{formatDateTimeVI(q.validUntil)}</strong></span>
+                  {(q.deliveryTerms || q.deliveryMethod) && (
+                    <span>Giao hàng: <strong className="text-slate-700">{q.deliveryTerms || q.deliveryMethod}</strong></span>
+                  )}
+                  {(q.validUntil || q.expiryDate) && (
+                    <span>Hạn báo giá: <strong className="text-slate-700">{formatDateTimeVI((q.validUntil || q.expiryDate)!)}</strong></span>
                   )}
                 </div>
 
@@ -523,7 +621,7 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
                         <div>
                           <label className="text-[10px] text-slate-400 block">Giá Net tính lại:</label>
                           <div className="py-1 font-black text-emerald-600 text-sm">
-                            {formatVNDCurrency(it.netPrice)}
+                            {formatVNDCurrency(it.netPrice ?? it.netPricePerUnit)}
                           </div>
                         </div>
                       </div>
@@ -601,23 +699,31 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
                       </span>
                     </div>
 
-                    <div className="p-2 bg-amber-50 text-amber-900 rounded-lg border border-amber-200/60 text-[11px]">
-                      <strong>Lý do:</strong> {log.reason}
-                    </div>
+                    {log.description && (
+                      <div className="text-xs font-semibold text-slate-800">{log.description}</div>
+                    )}
 
-                    <div className="text-[11px] text-slate-600 space-y-1">
-                      <div>
-                        Trường thay đổi: <strong className="text-slate-800">{log.fieldChanged}</strong>
+                    {(log.reason || log.newValues?.reason) && (
+                      <div className="p-2 bg-amber-50 text-amber-900 rounded-lg border border-amber-200/60 text-[11px]">
+                        <strong>Lý do:</strong> {log.reason || log.newValues?.reason}
                       </div>
-                      <div className="grid grid-cols-2 gap-2 text-[10px]">
-                        <div className="bg-rose-50 p-1.5 rounded border border-rose-200 text-rose-800">
-                          <strong>Trước:</strong> {log.oldValue}
+                    )}
+
+                    {log.fieldChanged && (
+                      <div className="text-[11px] text-slate-600 space-y-1">
+                        <div>
+                          Trường thay đổi: <strong className="text-slate-800">{log.fieldChanged}</strong>
                         </div>
-                        <div className="bg-emerald-50 p-1.5 rounded border border-emerald-200 text-emerald-800">
-                          <strong>Sau:</strong> {log.newValue}
+                        <div className="grid grid-cols-2 gap-2 text-[10px]">
+                          <div className="bg-rose-50 p-1.5 rounded border border-rose-200 text-rose-800">
+                            <strong>Trước:</strong> {String(log.oldValue ?? '')}
+                          </div>
+                          <div className="bg-emerald-50 p-1.5 rounded border border-emerald-200 text-emerald-800">
+                            <strong>Sau:</strong> {String(log.newValue ?? '')}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                 ))
               )}
@@ -632,6 +738,60 @@ export const PriceHubHistory: React.FC<PriceHubHistoryProps> = ({
                 Đóng
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Quotation Confirmation Modal */}
+      {deletingQuotation && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+            <div className="bg-rose-600 px-6 py-4 text-white flex items-center justify-between">
+              <h3 className="text-base font-bold flex items-center gap-2">
+                <Trash2 className="w-5 h-5" />
+                Xác Nhận Xóa Báo Giá
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeletingQuotation(null)}
+                className="text-white/80 hover:text-white p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDeleteQuotation} className="p-6 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Bạn muốn xóa báo giá <strong>#{deletingQuotation.quotationCode || deletingQuotation.id.slice(0, 8)}</strong> của <strong>{deletingQuotation.supplierName}</strong>? Lịch sử thao tác xóa sẽ được ghi nhận vào Audit Log.
+              </p>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Lý do xóa</label>
+                <input
+                  type="text"
+                  required
+                  value={deleteReason}
+                  onChange={(e) => setDeleteReason(e.target.value)}
+                  className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setDeletingQuotation(null)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl shadow-md cursor-pointer"
+                >
+                  Xác nhận xóa
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

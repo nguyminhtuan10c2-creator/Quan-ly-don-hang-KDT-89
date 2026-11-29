@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   TrendingDown,
   Award,
@@ -50,6 +50,14 @@ export const PriceHubComparison: React.FC<PriceHubComparisonProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [copiedSupplierId, setCopiedSupplierId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (initialProductId) {
+      setSelectedProductId(initialProductId);
+    } else if (!selectedProductId && products.length > 0) {
+      setSelectedProductId(products[0].id);
+    }
+  }, [initialProductId, products]);
+
   // Selected product object
   const currentProduct = useMemo(() => {
     return products.find((p) => p.id === selectedProductId) || null;
@@ -68,7 +76,7 @@ export const PriceHubComparison: React.FC<PriceHubComparisonProps> = ({
     return products.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
-        p.code.toLowerCase().includes(q) ||
+        (p.code || p.internalCode || '').toLowerCase().includes(q) ||
         (p.model && p.model.toLowerCase().includes(q)) ||
         (p.brand && p.brand.toLowerCase().includes(q))
     );
@@ -133,7 +141,7 @@ Hotline KDT-89: 0987.654.321`;
           >
             {filteredProducts.map((p) => (
               <option key={p.id} value={p.id}>
-                [{p.code}] {p.name} {p.model ? `(Model: ${p.model})` : ''}{' '}
+                [{p.code || p.internalCode}] {p.name} {p.model ? `(Model: ${p.model})` : ''}{' '}
                 {p.brand ? `[${p.brand}]` : ''}
               </option>
             ))}
@@ -147,7 +155,7 @@ Hotline KDT-89: 0987.654.321`;
           <div className="space-y-1">
             <div className="flex items-center gap-2 flex-wrap">
               <span className="font-mono text-xs font-bold bg-white/20 text-white px-2 py-0.5 rounded">
-                {currentProduct.code}
+                {currentProduct.code || currentProduct.internalCode}
               </span>
               {currentProduct.brand && (
                 <span className="text-xs font-bold bg-blue-500/30 text-blue-200 px-2 py-0.5 rounded">
@@ -162,9 +170,9 @@ Hotline KDT-89: 0987.654.321`;
               <span className="text-xs text-slate-300">ĐVT: {currentProduct.unit}</span>
             </div>
             <h3 className="text-lg md:text-xl font-black text-white">{currentProduct.name}</h3>
-            {currentProduct.specification && (
+            {(currentProduct.specification || currentProduct.specifications) && (
               <p className="text-xs text-slate-300 italic">
-                Quy cách: {currentProduct.specification}
+                Quy cách: {currentProduct.specification || currentProduct.specifications}
               </p>
             )}
           </div>
@@ -176,7 +184,10 @@ Hotline KDT-89: 0987.654.321`;
                 <span className="text-[10px] text-blue-200 block font-medium">Giá Net thấp nhất</span>
                 <span className="text-xl font-black text-emerald-400">
                   {comparison.bestSupplierQuote
-                    ? formatVNDCurrency(comparison.bestSupplierQuote.item.netPrice)
+                    ? formatVNDCurrency(
+                        comparison.bestSupplierQuote.item.netPrice ??
+                          comparison.bestSupplierQuote.item.netPricePerUnit
+                      )
                     : 'Chưa có'}
                 </span>
               </div>
@@ -228,9 +239,11 @@ Hotline KDT-89: 0987.654.321`;
               <tbody className="divide-y divide-slate-100">
                 {comparison.allQuotes.map((entry) => {
                   const { item, quote, supplier, isLowestNetPrice, priceDifference, rank } = entry;
+                  const netVal = item.netPrice ?? item.netPricePerUnit ?? 0;
                   const isStale =
                     Date.now() - new Date(quote.quoteDate).getTime() > 30 * 24 * 60 * 60 * 1000;
-                  const isExpired = quote.validUntil && new Date(quote.validUntil) < new Date();
+                  const expiryStr = quote.validUntil || quote.expiryDate;
+                  const isExpired = expiryStr && new Date(expiryStr) < new Date();
 
                   return (
                     <tr
@@ -299,7 +312,7 @@ Hotline KDT-89: 0987.654.321`;
                       {/* Net Price (Crucial result) */}
                       <td className="py-3.5 px-4 text-right bg-emerald-50/50">
                         <div className="text-base font-black text-emerald-600">
-                          {formatVNDCurrency(item.netPrice)}
+                          {formatVNDCurrency(netVal)}
                         </div>
                         {isLowestNetPrice && (
                           <span className="inline-block text-[10px] font-extrabold text-emerald-700 bg-emerald-100 px-1.5 py-0.2 rounded mt-0.5">
@@ -325,15 +338,15 @@ Hotline KDT-89: 0987.654.321`;
                           className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                             item.stockStatus === 'in_stock'
                               ? 'bg-emerald-50 text-emerald-700'
-                              : item.stockStatus === 'pre_order'
+                              : item.stockStatus === 'pre_order' || item.stockStatus === 'order'
                               ? 'bg-amber-50 text-amber-700'
                               : 'bg-rose-50 text-rose-700'
                           }`}
                         >
                           {item.stockStatus === 'in_stock'
                             ? 'Có sẵn'
-                            : item.stockStatus === 'pre_order'
-                            ? `Đặt (${item.leadTimeDays || 3}d)`
+                            : item.stockStatus === 'pre_order' || item.stockStatus === 'order'
+                            ? `Đặt (${item.leadTimeDays ?? item.deliveryDays ?? 3}d)`
                             : 'Hết hàng'}
                         </span>
                       </td>
@@ -360,7 +373,9 @@ Hotline KDT-89: 0987.654.321`;
                       {/* Terms */}
                       <td className="py-3.5 px-3 text-[11px] text-slate-500">
                         {quote.paymentTerms && <div>TT: {quote.paymentTerms}</div>}
-                        {quote.deliveryTerms && <div>Giao: {quote.deliveryTerms}</div>}
+                        {(quote.deliveryTerms || quote.deliveryMethod) && (
+                          <div>Giao: {quote.deliveryTerms || quote.deliveryMethod}</div>
+                        )}
                       </td>
 
                       {/* Action */}
@@ -368,7 +383,7 @@ Hotline KDT-89: 0987.654.321`;
                         <button
                           type="button"
                           onClick={() =>
-                            handleCopyQuoteForSupplier(supplier.name, item.netPrice, item.stockStatus)
+                            handleCopyQuoteForSupplier(supplier.name, netVal, item.stockStatus)
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-bold transition-all cursor-pointer"
                           title="Sao chép báo giá của NPP này"

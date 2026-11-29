@@ -24,11 +24,12 @@ import {
 import { Supplier, PriceProduct, SupplierQuotation } from '../../types';
 import {
   saveSupplier,
-  deleteSupplier,
+  deleteSupplierPermanent,
   formatVNDCurrency,
   formatDateTimeVI,
   getSupplierStats,
 } from '../../services/priceHubService';
+import { getActiveStaff } from '../../services/storageService';
 
 interface PriceHubSuppliersProps {
   suppliers: Supplier[];
@@ -47,10 +48,17 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+
+  // Confirm modal for Pause/Resume or Permanent Delete
+  const [confirmAction, setConfirmAction] = useState<{
+    supplier: Supplier;
+    mode: 'toggle' | 'delete';
+  } | null>(null);
 
   // Supplier Detail Drawer / Modal
   const [selectedSupplierDetail, setSelectedSupplierDetail] = useState<Supplier | null>(null);
@@ -70,16 +78,22 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
     isActive: true,
   });
 
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    setTimeout(() => setToastMsg(null), 3500);
+  };
+
   const filteredSuppliers = useMemo(() => {
     return suppliers.filter((s) => {
       const q = searchTerm.toLowerCase().trim();
+      const groups = s.categories?.length ? s.categories : s.productGroups || [];
       const matchQ =
         !q ||
         s.name.toLowerCase().includes(q) ||
         s.code.toLowerCase().includes(q) ||
         (s.contactPerson && s.contactPerson.toLowerCase().includes(q)) ||
         (s.phone && s.phone.includes(q)) ||
-        (s.categories && s.categories.some((c) => c.toLowerCase().includes(q)));
+        groups.some((c) => c.toLowerCase().includes(q));
 
       const matchStatus =
         statusFilter === 'all' ||
@@ -109,6 +123,7 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
   };
 
   const handleOpenEdit = (s: Supplier) => {
+    const groups = s.categories?.length ? s.categories : s.productGroups || [];
     setEditingSupplier(s);
     setFormData({
       code: s.code,
@@ -118,7 +133,7 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
       email: s.email || '',
       address: s.address || '',
       website: s.website || '',
-      categories: (s.categories || []).join(', '),
+      categories: groups.join(', '),
       paymentTerms: s.paymentTerms || '',
       notes: s.notes || '',
       isActive: s.isActive,
@@ -135,40 +150,72 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
       .map((c) => c.trim())
       .filter(Boolean);
 
-    saveSupplier({
-      id: editingSupplier ? editingSupplier.id : undefined,
-      code: formData.code.trim(),
-      name: formData.name.trim(),
-      contactPerson: formData.contactPerson.trim() || undefined,
-      phone: formData.phone.trim() || undefined,
-      email: formData.email.trim() || undefined,
-      address: formData.address.trim() || undefined,
-      website: formData.website.trim() || undefined,
-      categories: catArray,
-      paymentTerms: formData.paymentTerms.trim() || undefined,
-      notes: formData.notes.trim() || undefined,
-      isActive: formData.isActive,
-    });
+    const staffName = getActiveStaff()?.employeeName || 'Nhân viên Sale';
+    const isRenaming = editingSupplier && editingSupplier.name.trim() !== formData.name.trim();
+
+    saveSupplier(
+      {
+        id: editingSupplier ? editingSupplier.id : undefined,
+        code: formData.code.trim(),
+        name: formData.name.trim(),
+        contactPerson: formData.contactPerson.trim() || undefined,
+        phone: formData.phone.trim() || undefined,
+        email: formData.email.trim() || undefined,
+        address: formData.address.trim() || undefined,
+        website: formData.website.trim() || undefined,
+        categories: catArray,
+        productGroups: catArray,
+        paymentTerms: formData.paymentTerms.trim() || undefined,
+        notes: formData.notes.trim() || undefined,
+        isActive: formData.isActive,
+      },
+      staffName
+    );
 
     setIsModalOpen(false);
     onRefresh();
+    if (isRenaming) {
+      showToast(`Đã đổi tên NPP thành "${formData.name.trim()}" và đồng bộ sang toàn bộ báo giá & kho hàng!`);
+    } else if (editingSupplier) {
+      showToast(`Đã cập nhật thông tin NPP "${formData.name.trim()}"!`);
+    } else {
+      showToast(`Đã thêm NPP mới "${formData.name.trim()}"!`);
+    }
   };
 
-  const handleToggleActive = (s: Supplier) => {
-    const nextState = !s.isActive;
-    const actionName = nextState ? 'kích hoạt lại' : 'ngừng hợp tác';
-    if (
-      window.confirm(
-        `Xác nhận ${actionName} với nhà cung cấp "${s.name}"? Toàn bộ lịch sử báo giá vẫn được lưu trữ an toàn.`
-      )
-    ) {
-      saveSupplier({ ...s, isActive: nextState });
-      onRefresh();
+  const handleConfirmAction = () => {
+    if (!confirmAction) return;
+    const { supplier, mode } = confirmAction;
+    const staffName = getActiveStaff()?.employeeName || 'Nhân viên Sale';
+    if (mode === 'toggle') {
+      const nextState = !supplier.isActive;
+      saveSupplier({ ...supplier, isActive: nextState }, staffName);
+      showToast(
+        nextState
+          ? `Đã kích hoạt lại NPP "${supplier.name}"`
+          : `Đã tạm ngừng hợp tác NPP "${supplier.name}" (lịch sử báo giá được giữ nguyên)`
+      );
+    } else if (mode === 'delete') {
+      deleteSupplierPermanent(supplier.id, staffName);
+      showToast(`Đã xóa NPP "${supplier.name}" khỏi danh sách`);
     }
+    setConfirmAction(null);
+    onRefresh();
   };
 
   return (
     <div className="space-y-6">
+      {toastMsg && (
+        <div className="p-3 bg-emerald-50 border border-emerald-300 text-emerald-800 rounded-xl text-xs font-bold flex items-center justify-between shadow-sm">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{toastMsg}</span>
+          </div>
+          <button type="button" onClick={() => setToastMsg(null)} className="text-emerald-700 hover:text-emerald-900">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
       {/* Header */}
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -269,39 +316,50 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
                       <button
                         type="button"
                         onClick={() => handleOpenEdit(s)}
-                        className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
-                        title="Chỉnh sửa"
+                        className="p-1.5 text-slate-500 hover:text-blue-700 rounded-lg hover:bg-blue-50 cursor-pointer"
+                        title="Đổi tên / Chỉnh sửa NPP"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleToggleActive(s)}
-                        className={`p-1.5 rounded-lg ${
+                        onClick={() => setConfirmAction({ supplier: s, mode: 'toggle' })}
+                        className={`p-1.5 rounded-lg cursor-pointer ${
                           s.isActive
-                            ? 'text-rose-400 hover:text-rose-600 hover:bg-rose-50'
+                            ? 'text-amber-500 hover:text-amber-700 hover:bg-amber-50'
                             : 'text-emerald-500 hover:text-emerald-700 hover:bg-emerald-50'
                         }`}
                         title={s.isActive ? 'Tạm ngừng hợp tác' : 'Kích hoạt lại'}
                       >
                         {s.isActive ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmAction({ supplier: s, mode: 'delete' })}
+                        className="p-1.5 text-rose-400 hover:text-rose-700 rounded-lg hover:bg-rose-50 cursor-pointer"
+                        title="Xóa nhà cung cấp"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
 
                   {/* Categories Tags */}
-                  {s.categories && s.categories.length > 0 && (
-                    <div className="flex flex-wrap gap-1 mb-3">
-                      {s.categories.map((c, i) => (
-                        <span
-                          key={i}
-                          className="text-[10px] font-semibold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded"
-                        >
-                          {c}
-                        </span>
-                      ))}
-                    </div>
-                  )}
+                  {(() => {
+                    const groups = s.categories?.length ? s.categories : s.productGroups || [];
+                    return groups.length > 0 ? (
+                      <div className="flex flex-wrap gap-1 mb-3">
+                        {groups.map((c, i) => (
+                          <span
+                            key={i}
+                            className="text-[10px] font-semibold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded"
+                          >
+                            {c}
+                          </span>
+                        ))}
+                      </div>
+                    ) : null;
+                  })()}
 
                   {/* Contact Info */}
                   <div className="space-y-1.5 text-xs text-slate-600 mb-4 bg-slate-50 p-3 rounded-xl border border-slate-100">
@@ -613,14 +671,14 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
                           <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-100">
                             <div>
                               <span className="font-bold text-slate-800">
-                                Đợt báo giá #{sq.id.slice(0, 8)}
+                                {sq.quotationCode || `Đợt báo giá #${sq.id.slice(0, 8)}`}
                               </span>
                               <span className="text-slate-400 ml-2">
                                 Ngày: {formatDateTimeVI(sq.quoteDate)} - Người hỏi: {sq.createdBy}
                               </span>
                             </div>
                             <span className="text-[11px] font-semibold text-slate-500">
-                              Hạn: {sq.validUntil ? formatDateTimeVI(sq.validUntil) : 'Không thời hạn'}
+                              Hạn: {(sq.validUntil || sq.expiryDate) ? formatDateTimeVI(sq.validUntil || sq.expiryDate) : 'Không thời hạn'}
                             </span>
                           </div>
 
@@ -648,13 +706,15 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
                                       {it.discountPercent || 0}%
                                     </td>
                                     <td className="py-1.5 text-right font-bold text-emerald-600">
-                                      {formatVNDCurrency(it.netPrice)}
+                                      {formatVNDCurrency(it.netPrice ?? it.netPricePerUnit)}
                                     </td>
                                     <td className="py-1.5 text-center text-[10px]">
                                       {it.stockStatus === 'in_stock'
                                         ? 'Sẵn kho'
-                                        : it.stockStatus === 'pre_order'
+                                        : it.stockStatus === 'pre_order' || it.stockStatus === 'order'
                                         ? 'Đặt hàng'
+                                        : it.stockStatus === 'unconfirmed'
+                                        ? 'Chờ xác nhận'
                                         : 'Hết hàng'}
                                     </td>
                                   </tr>
@@ -685,9 +745,51 @@ export const PriceHubSuppliers: React.FC<PriceHubSuppliersProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedSupplierDetail(null)}
-                className="px-4 py-2 text-xs font-bold text-slate-700 hover:text-slate-900"
+                className="px-4 py-2 text-xs font-bold text-slate-700 hover:text-slate-900 cursor-pointer"
               >
                 Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-app Confirmation Modal for Pause/Activate or Delete NPP */}
+      {confirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4">
+            <h3 className="text-sm font-black text-slate-900">
+              {confirmAction.mode === 'delete'
+                ? 'Xác nhận xóa Nhà phân phối?'
+                : confirmAction.supplier.isActive
+                ? 'Tạm ngừng hợp tác NPP?'
+                : 'Kích hoạt lại NPP?'}
+            </h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {confirmAction.mode === 'delete'
+                ? `Bạn có chắc muốn xóa "${confirmAction.supplier.name}" khỏi danh sách NPP? Lịch sử báo giá đã lưu vẫn được giữ nguyên.`
+                : confirmAction.supplier.isActive
+                ? `Xác nhận tạm ngừng hợp tác với "${confirmAction.supplier.name}"? Toàn bộ lịch sử báo giá vẫn được bảo toàn.`
+                : `Kích hoạt lại "${confirmAction.supplier.name}" để sử dụng khi nhập báo giá mới?`}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmAction}
+                className={`px-4 py-2 text-xs font-bold text-white rounded-xl cursor-pointer ${
+                  confirmAction.mode === 'delete'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-emerald-600 hover:bg-emerald-700'
+                }`}
+              >
+                {confirmAction.mode === 'delete' ? 'Xóa NPP' : 'Xác nhận'}
               </button>
             </div>
           </div>

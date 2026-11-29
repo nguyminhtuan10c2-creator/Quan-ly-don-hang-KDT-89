@@ -34,6 +34,7 @@ import {
   formatDateTimeVI,
   getProductPriceComparison,
 } from '../../services/priceHubService';
+import { getActiveStaff } from '../../services/storageService';
 
 interface PriceHubProductsCatalogProps {
   products: PriceProduct[];
@@ -74,6 +75,20 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
 
   const [historyModalProduct, setHistoryModalProduct] = useState<PriceProduct | null>(null);
 
+  const activeStaffName = getActiveStaff()?.employeeName || 'Sale KDT';
+
+  // Inline feedback banner & confirm dialog state
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: 'error' | 'success';
+    message: string;
+  } | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => void;
+  } | null>(null);
+
   // Form State
   const [formData, setFormData] = useState({
     name: '',
@@ -86,7 +101,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
     notes: '',
     imageUrl: '',
     technicalDocUrl: '',
-    createdBy: 'Sale KDT',
+    createdBy: activeStaffName,
   });
 
   // Extract unique brands and categories
@@ -110,13 +125,15 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
   const filteredProducts = useMemo(() => {
     return products.filter((p) => {
       const q = searchTerm.toLowerCase().trim();
+      const prodCode = (p.code || p.internalCode || '').toLowerCase();
+      const prodSpec = (p.specification || p.specifications || '').toLowerCase();
       const matchQuery =
         !q ||
         p.name.toLowerCase().includes(q) ||
-        p.code.toLowerCase().includes(q) ||
+        prodCode.includes(q) ||
         (p.model && p.model.toLowerCase().includes(q)) ||
         (p.brand && p.brand.toLowerCase().includes(q)) ||
-        (p.specification && p.specification.toLowerCase().includes(q));
+        prodSpec.includes(q);
 
       const matchBrand = selectedBrand === 'all' || p.brand === selectedBrand;
       const matchCat = selectedCategory === 'all' || p.category === selectedCategory;
@@ -142,7 +159,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
       notes: '',
       imageUrl: '',
       technicalDocUrl: '',
-      createdBy: 'Sale KDT',
+      createdBy: activeStaffName,
     });
     setIsAddEditModalOpen(true);
   };
@@ -154,13 +171,13 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
       model: p.model || '',
       brand: p.brand || '',
       origin: p.origin || '',
-      specification: p.specification || '',
+      specification: p.specification || p.specifications || '',
       category: p.category || '',
       unit: p.unit || 'Cái',
       notes: p.notes || '',
-      imageUrl: p.imageUrl || '',
-      technicalDocUrl: p.technicalDocUrl || '',
-      createdBy: p.createdBy || 'Sale KDT',
+      imageUrl: p.imageUrl || p.image || '',
+      technicalDocUrl: p.technicalDocUrl || p.attachmentUrl || '',
+      createdBy: p.createdBy || activeStaffName,
     });
     setIsAddEditModalOpen(true);
   };
@@ -171,30 +188,47 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
 
     savePriceProduct({
       id: editingProduct ? editingProduct.id : undefined,
-      code: editingProduct ? editingProduct.code : undefined,
+      internalCode: editingProduct ? (editingProduct.internalCode || editingProduct.code) : undefined,
+      code: editingProduct ? (editingProduct.code || editingProduct.internalCode) : undefined,
       name: formData.name.trim(),
-      model: formData.model.trim() || undefined,
-      brand: formData.brand.trim() || undefined,
+      model: formData.model.trim() || '',
+      brand: formData.brand.trim() || '',
       origin: formData.origin.trim() || undefined,
+      specifications: formData.specification.trim() || undefined,
       specification: formData.specification.trim() || undefined,
-      category: formData.category.trim() || undefined,
+      category: formData.category.trim() || '',
       unit: formData.unit.trim() || 'Cái',
       notes: formData.notes.trim() || undefined,
+      image: formData.imageUrl.trim() || undefined,
       imageUrl: formData.imageUrl.trim() || undefined,
+      attachmentUrl: formData.technicalDocUrl.trim() || undefined,
       technicalDocUrl: formData.technicalDocUrl.trim() || undefined,
-      createdBy: formData.createdBy || 'Sale KDT',
+      createdBy: formData.createdBy || activeStaffName,
       linkedInventoryProductId: editingProduct?.linkedInventoryProductId,
     });
 
     setIsAddEditModalOpen(false);
+    setFeedbackBanner({
+      type: 'success',
+      message: editingProduct
+        ? `Đã cập nhật sản phẩm "${formData.name.trim()}"!`
+        : `Đã thêm sản phẩm "${formData.name.trim()}" vào danh mục!`,
+    });
     onRefresh();
   };
 
   const handleDelete = (id: string, name: string) => {
-    if (window.confirm(`Xác nhận xóa sản phẩm hỏi giá "${name}"? Các báo giá liên quan sẽ được lưu trữ an toàn.`)) {
-      deletePriceProduct(id);
-      onRefresh();
-    }
+    setConfirmAction({
+      title: 'Xóa sản phẩm hỏi giá',
+      message: `Xác nhận xóa sản phẩm hỏi giá "${name}"? Các báo giá liên quan sẽ vẫn được bảo toàn an toàn.`,
+      confirmLabel: 'Xóa sản phẩm',
+      onConfirm: () => {
+        deletePriceProduct(id);
+        setConfirmAction(null);
+        setFeedbackBanner({ type: 'success', message: `Đã xóa sản phẩm "${name}".` });
+        onRefresh();
+      },
+    });
   };
 
   const handleOpenLink = (p: PriceProduct) => {
@@ -207,31 +241,48 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
     if (!linkingProduct) return;
     linkPriceProductToInventory(linkingProduct.id, selectedInventoryId || null);
     setIsLinkModalOpen(false);
+    setFeedbackBanner({ type: 'success', message: 'Đã cập nhật liên kết kho hàng!' });
     onRefresh();
   };
 
   const handleUnlink = (p: PriceProduct) => {
-    if (window.confirm(`Hủy liên kết với kho hàng cho sản phẩm "${p.name}"?`)) {
-      linkPriceProductToInventory(p.id, null);
-      onRefresh();
-    }
+    setConfirmAction({
+      title: 'Hủy liên kết kho',
+      message: `Hủy liên kết với kho hàng cho sản phẩm "${p.name}"?`,
+      confirmLabel: 'Hủy liên kết',
+      onConfirm: () => {
+        linkPriceProductToInventory(p.id, null);
+        setConfirmAction(null);
+        setFeedbackBanner({ type: 'success', message: `Đã hủy liên kết kho cho "${p.name}".` });
+        onRefresh();
+      },
+    });
   };
 
   const handleExecuteMerge = () => {
     if (!sourceProductId || !targetProductId) {
-      alert('Vui lòng chọn cả sản phẩm nguồn và sản phẩm đích!');
+      setFeedbackBanner({
+        type: 'error',
+        message: 'Vui lòng chọn cả sản phẩm nguồn và sản phẩm đích!',
+      });
       return;
     }
     if (sourceProductId === targetProductId) {
-      alert('Sản phẩm nguồn và đích không thể giống nhau!');
+      setFeedbackBanner({
+        type: 'error',
+        message: 'Sản phẩm nguồn và đích không thể giống nhau!',
+      });
       return;
     }
-    const success = mergePriceProducts(sourceProductId, targetProductId);
+    const success = mergePriceProducts(targetProductId, sourceProductId, activeStaffName);
     if (success) {
-      alert('Gộp sản phẩm thành công! Tất cả báo giá cũ đã được chuyển về sản phẩm chính.');
       setIsMergeModalOpen(false);
       setSourceProductId('');
       setTargetProductId('');
+      setFeedbackBanner({
+        type: 'success',
+        message: 'Gộp sản phẩm thành công! Tất cả báo giá cũ đã được chuyển về sản phẩm chính.',
+      });
       onRefresh();
     }
   };
@@ -274,6 +325,32 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
           </button>
         </div>
       </div>
+
+      {feedbackBanner && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center justify-between gap-2 ${
+            feedbackBanner.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-700'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedbackBanner.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedbackBanner.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            className="p-1 opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm space-y-3">
@@ -365,7 +442,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                       {/* Code */}
                       <td className="py-3.5 px-4">
                         <span className="font-mono font-bold text-slate-800 bg-slate-100 px-2 py-0.5 rounded text-[11px]">
-                          {p.code}
+                          {p.code || p.internalCode}
                         </span>
                       </td>
 
@@ -378,7 +455,9 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                               Model: {p.model}
                             </span>
                           )}
-                          {p.specification && <span>{p.specification}</span>}
+                          {(p.specification || p.specifications) && (
+                            <span>{p.specification || p.specifications}</span>
+                          )}
                         </div>
                       </td>
 
@@ -400,7 +479,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                       <td className="py-3.5 px-4">
                         {best ? (
                           <div className="font-black text-emerald-600 text-sm">
-                            {formatVNDCurrency(best.item.netPrice)}
+                            {formatVNDCurrency(best.item.netPrice ?? best.item.netPricePerUnit)}
                           </div>
                         ) : (
                           <span className="text-slate-400 italic text-[11px]">Chưa có giá</span>
@@ -756,7 +835,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                   <option value="">-- Chọn sản phẩm thừa --</option>
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>
-                      [{p.code}] {p.name} {p.brand ? `(${p.brand})` : ''}
+                      [{p.code || p.internalCode}] {p.name} {p.brand ? `(${p.brand})` : ''}
                     </option>
                   ))}
                 </select>
@@ -776,7 +855,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                     .filter((p) => p.id !== sourceProductId)
                     .map((p) => (
                       <option key={p.id} value={p.id}>
-                        [{p.code}] {p.name} {p.brand ? `(${p.brand})` : ''}
+                        [{p.code || p.internalCode}] {p.name} {p.brand ? `(${p.brand})` : ''}
                       </option>
                     ))}
                 </select>
@@ -818,7 +897,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                   Lịch Sử Báo Giá: {historyModalProduct.name}
                 </h3>
                 <span className="text-xs text-purple-200 font-mono">
-                  Mã: {historyModalProduct.code} - Model: {historyModalProduct.model || 'N/A'}
+                  Mã: {historyModalProduct.code || historyModalProduct.internalCode} - Model: {historyModalProduct.model || 'N/A'}
                 </span>
               </div>
               <button
@@ -877,7 +956,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
 
                             <div className="text-right">
                               <span className="text-base font-black text-emerald-600">
-                                {formatVNDCurrency(item.netPrice)}
+                                {formatVNDCurrency(item.netPrice ?? item.netPricePerUnit)}
                               </span>
                               <span className="text-[11px] text-slate-400 block line-through">
                                 Gốc: {formatVNDCurrency(item.quotedPrice)}
@@ -900,21 +979,21 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                               <span className="font-bold text-slate-700">
                                 {item.stockStatus === 'in_stock'
                                   ? 'Có hàng'
-                                  : item.stockStatus === 'pre_order'
-                                  ? `Đặt hàng (${item.leadTimeDays || 3}d)`
+                                  : item.stockStatus === 'pre_order' || item.stockStatus === 'order'
+                                  ? `Đặt hàng (${item.leadTimeDays ?? item.deliveryDays ?? 3}d)`
                                   : 'Hết hàng'}
                               </span>
                             </div>
                             <div>
                               <span className="text-slate-400 block text-[10px]">VAT & Ship:</span>
                               <span className="font-bold text-slate-700">
-                                VAT {item.vatPercent || 0}% | {formatVNDCurrency(item.freightCost || 0)}
+                                VAT {item.vatPercent || 0}% | {formatVNDCurrency(item.freightCost ?? item.shippingFee ?? 0)}
                               </span>
                             </div>
                             <div>
                               <span className="text-slate-400 block text-[10px]">Hạn báo giá:</span>
                               <span className="font-bold text-slate-700">
-                                {quote.validUntil ? formatDateTimeVI(quote.validUntil) : 'Vô thời hạn'}
+                                {(quote.validUntil || quote.expiryDate) ? formatDateTimeVI(quote.validUntil || quote.expiryDate!) : 'Vô thời hạn'}
                               </span>
                             </div>
                           </div>
@@ -939,6 +1018,32 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                 className="px-4 py-2 text-xs font-bold text-slate-700 hover:text-slate-900"
               >
                 Đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Action Modal */}
+      {confirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200 p-6 space-y-4">
+            <h3 className="text-base font-extrabold text-slate-900">{confirmAction.title}</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">{confirmAction.message}</p>
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={confirmAction.onConfirm}
+                className="px-4 py-2 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl cursor-pointer"
+              >
+                {confirmAction.confirmLabel}
               </button>
             </div>
           </div>

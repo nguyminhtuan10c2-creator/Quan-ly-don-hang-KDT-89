@@ -16,24 +16,29 @@ import {
   XCircle,
   Percent,
 } from 'lucide-react';
+import { PriceProduct, Supplier, SupplierQuotation } from '../../types';
 import {
   getPriceHubDashboardStats,
   getSuppliers,
-  getPriceProducts,
-  getQuotations,
 } from '../../services/priceHubService';
 import { formatVND, formatDateVI } from '../../services/storageService';
 
 interface PriceHubDashboardProps {
+  products?: PriceProduct[];
+  suppliers?: Supplier[];
+  quotations?: SupplierQuotation[];
   onNavigateTab: (tab: string, targetId?: string) => void;
   onSelectProductForCompare?: (productId: string) => void;
 }
 
 export const PriceHubDashboard: React.FC<PriceHubDashboardProps> = ({
+  products,
+  suppliers: suppliersProp,
+  quotations,
   onNavigateTab,
   onSelectProductForCompare,
 }) => {
-  const suppliers = getSuppliers();
+  const suppliers = suppliersProp || getSuppliers();
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('all');
   const [selectedMonth, setSelectedMonth] = useState<string>('');
 
@@ -42,7 +47,7 @@ export const PriceHubDashboard: React.FC<PriceHubDashboardProps> = ({
       supplierId: selectedSupplierId !== 'all' ? selectedSupplierId : undefined,
       month: selectedMonth || undefined,
     });
-  }, [selectedSupplierId, selectedMonth]);
+  }, [selectedSupplierId, selectedMonth, products, suppliersProp, quotations]);
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
@@ -305,7 +310,7 @@ export const PriceHubDashboard: React.FC<PriceHubDashboardProps> = ({
         </div>
         <div className="flex items-center gap-2.5 shrink-0">
           <button
-            onClick={() => onNavigateTab('new-quote')}
+            onClick={() => onNavigateTab('quote-entry')}
             className="bg-white hover:bg-purple-50 text-purple-900 font-extrabold text-xs px-4 py-2.5 rounded-xl shadow-xs active:scale-95 transition-all"
           >
             + Nhập báo giá thủ công
