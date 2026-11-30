@@ -24,7 +24,6 @@ import { DeliverySlip } from './components/DeliverySlip';
 import { OrderDetailModal } from './components/OrderDetailModal';
 import { DataManagementModal } from './components/DataManagementModal';
 import { DeliverySchedule } from './components/DeliverySchedule';
-import { PriceLookup } from './components/PriceLookup';
 import { KdtPriceHub } from './components/pricehub/KdtPriceHub';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { initRealtimeFirestoreSync } from './services/firebaseService';
@@ -135,11 +134,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 font-sans flex flex-col selection:bg-blue-500 selection:text-white overflow-x-hidden w-full max-w-full">
-      {/* Top Header with Back Navigation */}
+      {/* Top Header with Back Navigation (hidden on Tổng quan / dashboard) */}
       <Header
         onNavigate={handleNavigate}
         onOpenDataManagement={() => setIsDataModalOpen(true)}
-        canGoBack={activeTab !== 'dashboard' || tabHistory.length > 1}
+        canGoBack={activeTab !== 'dashboard'}
         onBack={handleBack}
         activeTab={activeTab}
       />
@@ -194,22 +193,12 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'kdt-price-hub' && (
+        {(activeTab === 'kdt-price-hub' || activeTab === 'price-lookup') && (
           <KdtPriceHub
             inventoryProducts={products}
+            initialSubTab={activeTab === 'price-lookup' ? 'net-lookup' : 'fast-search'}
             onNavigateToInventory={() => handleNavigate('inventory')}
-            onNavigateToCreateOrder={(prodName) => {
-              handleNavigate('create-order');
-            }}
-            onNavigateBack={handleBack}
-          />
-        )}
-
-        {activeTab === 'price-lookup' && (
-          <PriceLookup
-            products={products}
-            onNavigateToInventory={() => handleNavigate('inventory')}
-            onNavigateToCreateOrder={(prod) => {
+            onNavigateToCreateOrder={() => {
               handleNavigate('create-order');
             }}
             onNavigateBack={handleBack}

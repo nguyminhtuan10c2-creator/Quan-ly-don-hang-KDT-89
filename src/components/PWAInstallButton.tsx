@@ -25,11 +25,12 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={handleClick}
         title="Cài đặt KDT-89 thành ứng dụng máy tính / điện thoại (Chạy Offline)"
-        className="flex items-center space-x-1 sm:space-x-1.5 text-xs font-bold text-emerald-300 hover:text-white bg-emerald-950/80 hover:bg-emerald-800/90 px-2 sm:px-2.5 py-1.5 rounded-xl border border-emerald-700/60 transition-all shadow-xs shrink-0 cursor-pointer"
+        className="flex items-center space-x-1 sm:space-x-1.5 text-[11px] sm:text-xs font-bold text-emerald-300 hover:text-white bg-emerald-950/80 hover:bg-emerald-800/90 px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl border border-emerald-700/60 transition-all shadow-xs shrink-0 cursor-pointer"
       >
-        <MonitorDown className="w-3.5 h-3.5 text-emerald-400" />
+        <MonitorDown className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
         <span className="hidden lg:inline">Cài App Offline</span>
-        <span className="lg:hidden text-[11px]">Cài App</span>
+        <span className="hidden sm:inline lg:hidden text-[11px]">Cài App</span>
+        <span className="sm:hidden text-[10px]">App</span>
       </button>
 
       {showGuideModal && (

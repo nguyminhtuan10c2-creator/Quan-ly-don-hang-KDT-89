@@ -985,6 +985,87 @@ export const deleteDistributorQuoteFromProduct = (
   return updatedProduct;
 };
 
+/**
+ * Đồng bộ ngược báo giá từ Trung tâm Báo giá NPP (KDT Price Hub) vào Sản phẩm kho
+ */
+export const syncQuoteSnapshotToWarehouseProduct = (
+  inventoryProductId: string,
+  payload: {
+    distributorName: string;
+    quoteDate: string;
+    quotedPrice: number;
+    minQuantity: number;
+    giftDescription?: string;
+    giftValue?: number;
+    netCostPerUnit: number;
+    inStockAtDistributor?: boolean;
+    contactPerson?: string;
+    note?: string;
+    updatedBy?: string;
+    sourceQuotationId?: string;
+  }
+): Product | null => {
+  const products = getProducts();
+  const index = products.findIndex((p) => p.id === inventoryProductId);
+  if (index === -1) return null;
+
+  const current = products[index];
+  const minQty = Math.max(1, payload.minQuantity || 1);
+  const giftVal = Math.max(0, payload.giftValue || 0);
+  const netCostPerUnit = Math.max(0, payload.netCostPerUnit || 0);
+  const quoteId = payload.sourceQuotationId
+    ? `dq-ph-${payload.sourceQuotationId}`
+    : `dq-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+
+  const newQuote: DistributorQuote = {
+    id: quoteId,
+    distributorName: payload.distributorName.trim(),
+    quoteDate: (payload.quoteDate || new Date().toISOString()).slice(0, 10),
+    quotedPrice: payload.quotedPrice,
+    minQuantity: minQty,
+    giftDescription: payload.giftDescription?.trim() || undefined,
+    giftValue: giftVal,
+    netCostPerUnit,
+    inStockAtDistributor:
+      payload.inStockAtDistributor !== undefined ? payload.inStockAtDistributor : true,
+    contactPerson: payload.contactPerson?.trim() || undefined,
+    note: payload.note?.trim() || undefined,
+    createdAt: new Date().toISOString(),
+    updatedBy: payload.updatedBy || 'Sale KDT',
+  };
+
+  const existingQuotes = Array.isArray(current.distributorQuotes)
+    ? current.distributorQuotes.filter((q) => q.id !== quoteId)
+    : [];
+  existingQuotes.unshift(newQuote);
+
+  const shouldUpdateCost =
+    !current.costPrice ||
+    current.costPrice <= 0 ||
+    (current.distributorNetCost !== undefined && current.costPrice === current.distributorNetCost);
+
+  const updatedProduct: Product = {
+    ...current,
+    distributorName: newQuote.distributorName,
+    distributorQuoteDate: newQuote.quoteDate,
+    distributorBasePrice: newQuote.quotedPrice,
+    distributorMinQuantity: newQuote.minQuantity,
+    distributorGiftDesc: newQuote.giftDescription,
+    distributorGiftValue: newQuote.giftValue,
+    distributorNetCost: newQuote.netCostPerUnit,
+    distributorQuotes: existingQuotes,
+    costPrice: shouldUpdateCost ? netCostPerUnit : current.costPrice,
+    priceUpdatedAt: newQuote.quoteDate || current.priceUpdatedAt,
+    priceNote: `Báo giá NPP ${newQuote.distributorName}: ${newQuote.quotedPrice.toLocaleString('vi-VN')}đ (SL: ${newQuote.minQuantity})${newQuote.giftDescription ? ` - Quà: ${newQuote.giftDescription}` : ''} => Net: ${newQuote.netCostPerUnit.toLocaleString('vi-VN')}đ`,
+  };
+
+  products[index] = updatedProduct;
+  localStorage.setItem(STORAGE_KEYS.PRODUCTS, JSON.stringify(products));
+  notifyListeners();
+  dispatchEntityChange('product', 'save', updatedProduct);
+  return updatedProduct;
+};
+
 
 /**
  * Export product list and price audit history to CSV

@@ -17,8 +17,11 @@ import {
   X,
   Sparkles,
   Paperclip,
+  Search,
+  Package,
+  ChevronDown,
 } from 'lucide-react';
-import { PriceProduct, Supplier, QuotationItem, QuotationAttachment } from '../../types';
+import { PriceProduct, Product, Supplier, QuotationItem, QuotationAttachment } from '../../types';
 import {
   saveSupplierQuotation,
   savePriceProduct,
@@ -32,6 +35,7 @@ import { getActiveStaff, getStaff } from '../../services/storageService';
 interface PriceHubQuoteEntryProps {
   products: PriceProduct[];
   suppliers: Supplier[];
+  inventoryProducts?: Product[];
   initialSupplierId?: string;
   initialProductId?: string;
   onRefresh: () => void;
@@ -41,6 +45,7 @@ interface PriceHubQuoteEntryProps {
 export const PriceHubQuoteEntry: React.FC<PriceHubQuoteEntryProps> = ({
   products,
   suppliers,
+  inventoryProducts = [],
   initialSupplierId,
   initialProductId,
   onRefresh,
@@ -115,7 +120,18 @@ export const PriceHubQuoteEntry: React.FC<PriceHubQuoteEntryProps> = ({
     }>
   >([]);
 
-  // Initialize with initialProductId or empty row
+  // Search state per item row for fast lookup across 300+ warehouse & price products
+  const [openPickerTempId, setOpenPickerTempId] = useState<string | null>(null);
+  const [rowSearchQueries, setRowSearchQueries] = useState<Record<string, string>>({});
+
+  // Build quick map from inventoryProductId -> Product for stock & latest cost display
+  const inventoryMap = React.useMemo(() => {
+    const map = new Map<string, Product>();
+    inventoryProducts.forEach((ip) => map.set(ip.id, ip));
+    return map;
+  }, [inventoryProducts]);
+
+  // Initialize with initialProductId or empty blank row
   useEffect(() => {
     if (initialSupplierId) setSupplierId(initialSupplierId);
 
@@ -149,7 +165,7 @@ export const PriceHubQuoteEntry: React.FC<PriceHubQuoteEntryProps> = ({
     if (items.length === 0) {
       handleAddItem();
     }
-  }, [initialSupplierId, initialProductId, localProducts]);
+  }, [initialSupplierId, initialProductId]);
 
   // When supplier selected, prefill payment terms
   useEffect(() => {
@@ -167,9 +183,6 @@ export const PriceHubQuoteEntry: React.FC<PriceHubQuoteEntryProps> = ({
     if (pId) {
       const found = localProducts.find((p) => p.id === pId);
       if (found) pName = found.name;
-    } else if (localProducts.length > 0) {
-      pId = localProducts[0].id;
-      pName = localProducts[0].name;
     }
 
     setItems((prev) => [
@@ -718,32 +731,200 @@ export const PriceHubQuoteEntry: React.FC<PriceHubQuoteEntryProps> = ({
 
                   {/* Main Product Selection and Quoted Price */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="lg:col-span-2">
+                    <div className="lg:col-span-2 relative">
                       <div className="flex items-center justify-between mb-1">
                         <label className="block text-xs font-bold text-slate-700">
-                          Sản phẩm hỏi giá <span className="text-rose-500">*</span>
+                          Sản phẩm (Kho & SP hỏi mới) <span className="text-rose-500">*</span>
                         </label>
                         <button
                           type="button"
                           onClick={() => handleOpenQuickProduct(idx)}
                           className="text-[11px] font-bold text-purple-600 hover:underline cursor-pointer"
                         >
-                          + Tạo SP mới
+                          + Chưa có? Tạo SP mới
                         </button>
                       </div>
-                      <select
-                        required
-                        value={it.productId}
-                        onChange={(e) => handleItemChange(idx, 'productId', e.target.value)}
-                        className="w-full text-xs font-semibold px-3 py-2 bg-white border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500"
-                      >
-                        <option value="">-- Chọn sản phẩm --</option>
-                        {localProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            [{p.code || p.internalCode}] {p.name} {p.model ? `- Model: ${p.model}` : ''} ({p.unit})
-                          </option>
-                        ))}
-                      </select>
+
+                      {(() => {
+                        const selectedProd = localProducts.find((p) => p.id === it.productId);
+                        const linkedInv = selectedProd?.linkedInventoryProductId
+                          ? inventoryMap.get(selectedProd.linkedInventoryProductId)
+                          : undefined;
+                        const isPickerOpen = openPickerTempId === it.tempId;
+                        const query = (rowSearchQueries[it.tempId] || '').toLowerCase().trim();
+
+                        const matchingProds = localProducts
+                          .filter((p) => {
+                            if (!query) return true;
+                            return (
+                              p.name.toLowerCase().includes(query) ||
+                              (p.model || '').toLowerCase().includes(query) ||
+                              (p.internalCode || p.code || '').toLowerCase().includes(query) ||
+                              (p.brand || '').toLowerCase().includes(query)
+                            );
+                          })
+                          .sort((a, b) => {
+                            const aInInv = a.linkedInventoryProductId ? 1 : 0;
+                            const bInInv = b.linkedInventoryProductId ? 1 : 0;
+                            if (aInInv !== bInInv) return bInInv - aInInv;
+                            return a.name.localeCompare(b.name, 'vi');
+                          })
+                          .slice(0, 50);
+
+                        return (
+                          <div className="relative">
+                            {selectedProd && !isPickerOpen ? (
+                              <div className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl flex items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-[10px] font-mono font-bold bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded">
+                                      {selectedProd.model || selectedProd.code || selectedProd.internalCode}
+                                    </span>
+                                    {linkedInv ? (
+                                      <span className="text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                        Có ở kho (Tồn: {linkedInv.stock})
+                                      </span>
+                                    ) : (
+                                      <span className="text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded">
+                                        SP hỏi mới
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-xs font-bold text-slate-900 truncate mt-0.5" title={selectedProd.name}>
+                                    {selectedProd.name}
+                                  </p>
+                                  {linkedInv && (linkedInv.distributorNetCost || linkedInv.costPrice) ? (
+                                    <p className="text-[10px] text-slate-500 mt-0.5">
+                                      Giá Net/vốn hiện tại:{' '}
+                                      <strong className="text-indigo-700">
+                                        {formatVNDCurrency(linkedInv.distributorNetCost || linkedInv.costPrice || 0)}
+                                      </strong>
+                                      {linkedInv.distributorName ? ` (${linkedInv.distributorName})` : ''}
+                                    </p>
+                                  ) : null}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenPickerTempId(it.tempId);
+                                    setRowSearchQueries((prev) => ({ ...prev, [it.tempId]: '' }));
+                                  }}
+                                  className="px-2.5 py-1 bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-700 text-[11px] font-bold rounded-lg shrink-0 cursor-pointer"
+                                >
+                                  Đổi SP
+                                </button>
+                              </div>
+                            ) : (
+                              <div>
+                                <div className="relative">
+                                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                                  <input
+                                    type="text"
+                                    value={rowSearchQueries[it.tempId] || ''}
+                                    onFocus={() => setOpenPickerTempId(it.tempId)}
+                                    onChange={(e) => {
+                                      setRowSearchQueries((prev) => ({ ...prev, [it.tempId]: e.target.value }));
+                                      setOpenPickerTempId(it.tempId);
+                                    }}
+                                    placeholder={`Tìm trong ${localProducts.length} SP (gõ tên, mã SKU hoặc hãng)...`}
+                                    className="w-full text-xs font-semibold pl-8 pr-8 py-2 bg-white border border-blue-400 rounded-xl focus:ring-2 focus:ring-blue-500"
+                                  />
+                                  {isPickerOpen && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setOpenPickerTempId(null)}
+                                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </div>
+
+                                {isPickerOpen && (
+                                  <div className="absolute left-0 right-0 z-30 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-64 overflow-y-auto divide-y divide-slate-100">
+                                    {matchingProds.length === 0 ? (
+                                      <div className="p-3 text-center space-y-2">
+                                        <p className="text-xs text-slate-500">
+                                          Không tìm thấy sản phẩm khớp "{rowSearchQueries[it.tempId]}" trong kho.
+                                        </p>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setQuickProductName(rowSearchQueries[it.tempId] || '');
+                                            setOpenPickerTempId(null);
+                                            handleOpenQuickProduct(idx);
+                                          }}
+                                          className="inline-flex items-center gap-1 px-3 py-1.5 bg-purple-600 text-white text-xs font-bold rounded-lg cursor-pointer"
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                          Tạo mới "{rowSearchQueries[it.tempId] || 'SP mới'}"
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <>
+                                        {matchingProds.map((p) => {
+                                          const inv = p.linkedInventoryProductId
+                                            ? inventoryMap.get(p.linkedInventoryProductId)
+                                            : undefined;
+                                          return (
+                                            <button
+                                              key={p.id}
+                                              type="button"
+                                              onClick={() => {
+                                                handleItemChange(idx, 'productId', p.id);
+                                                setOpenPickerTempId(null);
+                                              }}
+                                              className="w-full text-left px-3 py-2 hover:bg-blue-50 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                                            >
+                                              <div className="min-w-0 flex-1">
+                                                <div className="text-xs font-bold text-slate-900 truncate">
+                                                  {p.name}
+                                                </div>
+                                                <div className="flex items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
+                                                  <span className="font-mono bg-slate-100 px-1 rounded">
+                                                    {p.model || p.code || p.internalCode}
+                                                  </span>
+                                                  {p.brand && <span>{p.brand}</span>}
+                                                  {inv && (inv.distributorNetCost || inv.costPrice) ? (
+                                                    <span className="text-indigo-600 font-semibold">
+                                                      • Net: {formatVNDCurrency(inv.distributorNetCost || inv.costPrice || 0)}
+                                                    </span>
+                                                  ) : null}
+                                                </div>
+                                              </div>
+                                              {inv ? (
+                                                <span className="shrink-0 text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                                  Kho: {inv.stock}
+                                                </span>
+                                              ) : (
+                                                <span className="shrink-0 text-[10px] font-bold bg-purple-50 text-purple-700 border border-purple-200 px-1.5 py-0.5 rounded">
+                                                  Hỏi mới
+                                                </span>
+                                              )}
+                                            </button>
+                                          );
+                                        })}
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setQuickProductName(rowSearchQueries[it.tempId] || '');
+                                            setOpenPickerTempId(null);
+                                            handleOpenQuickProduct(idx);
+                                          }}
+                                          className="w-full text-left px-3 py-2 bg-purple-50/60 hover:bg-purple-100 text-purple-700 text-xs font-bold flex items-center gap-1.5 cursor-pointer sticky bottom-0"
+                                        >
+                                          <Plus className="w-3.5 h-3.5" />
+                                          <span>Không thấy ở trên? Tạo sản phẩm mới</span>
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div>

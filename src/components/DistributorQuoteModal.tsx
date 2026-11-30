@@ -33,6 +33,7 @@ import {
   deleteDistributorQuoteFromProduct,
   getActiveStaff,
 } from '../services/storageService';
+import { recordWarehouseQuoteInPriceHub } from '../services/priceHubService';
 
 interface DistributorQuoteModalProps {
   product: Product;
@@ -152,6 +153,23 @@ export const DistributorQuoteModal: React.FC<DistributorQuoteModalProps> = ({
     });
 
     if (updated) {
+      try {
+        recordWarehouseQuoteInPriceHub(updated, {
+          distributorName: finalDistributorName,
+          quoteDate,
+          quotedPrice: parsedPrice,
+          minQuantity: parsedMinQty,
+          giftDescription: hasGift ? giftDescription : undefined,
+          giftValue: hasGift ? parsedGiftValue : 0,
+          inStockAtDistributor,
+          contactPerson,
+          note,
+          updatedBy: activeStaff?.employeeName || 'Quản lý kho',
+        });
+      } catch (err) {
+        console.warn('Could not mirror distributor quote to Price Hub:', err);
+      }
+
       setSaveSuccessMsg(`Đã lưu thành công báo giá từ "${finalDistributorName}"! Giá Net: ${formatVND(netCostPerUnit)}/c`);
       if (onProductUpdated) {
         onProductUpdated(updated);

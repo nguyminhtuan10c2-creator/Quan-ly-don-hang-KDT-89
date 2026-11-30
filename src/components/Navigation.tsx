@@ -9,10 +9,9 @@ import {
   TrendingUp,
   CreditCard,
   Truck,
-  ChevronLeft,
-  ChevronRight,
-  Calculator,
   Coins,
+  ChevronDown,
+  MoreHorizontal,
 } from 'lucide-react';
 
 interface NavigationProps {
@@ -30,12 +29,21 @@ export const Navigation: React.FC<NavigationProps> = ({
   lowStockCount,
   unpaidDebtCount = 0,
 }) => {
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const [canScrollLeft, setCanScrollLeft] = useState(false);
-  const [canScrollRight, setCanScrollRight] = useState(false);
+  const [isMoreOpen, setIsMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
 
-  // Tabs ordered with core operational items (Đơn hàng & Kho hàng) upfront
-  const tabs = [
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setIsMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Streamlined primary operational tabs so all fit cleanly without clipping
+  const primaryTabs = [
     {
       id: 'dashboard',
       label: 'Tổng quan',
@@ -48,7 +56,7 @@ export const Navigation: React.FC<NavigationProps> = ({
       icon: ClipboardList,
       badge: pendingCount > 0 ? `${pendingCount}` : null,
       badgeBg: 'bg-blue-100 text-blue-800 border-blue-300',
-      badgeTitle: 'Đơn hàng cần xử lý/giao',
+      badgeTitle: `${pendingCount} đơn hàng cần xử lý/giao`,
     },
     {
       id: 'create-order',
@@ -60,125 +68,78 @@ export const Navigation: React.FC<NavigationProps> = ({
       id: 'inventory',
       label: 'Kho hàng',
       icon: Warehouse,
-      badge: lowStockCount > 0 ? `${lowStockCount} sắp hết` : null,
+      badge: lowStockCount > 0 ? `${lowStockCount}` : null,
       badgeBg: 'bg-rose-100 text-rose-800 border-rose-300',
-      badgeTitle: 'Sản phẩm sắp hết hàng',
+      badgeTitle: `${lowStockCount} sản phẩm sắp hết hàng`,
     },
     {
       id: 'kdt-price-hub',
-      label: 'Trung tâm Báo giá',
+      label: 'Báo giá NPP',
       icon: Coins,
-      badge: 'PRICE HUB',
-      badgeBg: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-      badgeTitle: 'KDT Price Hub - Trung tâm quản lý báo giá và nhà cung cấp',
-    },
-    {
-      id: 'price-lookup',
-      label: 'Tra cứu giá',
-      icon: Calculator,
-      badge: 'NPP & Net',
-      badgeBg: 'bg-purple-100 text-purple-800 border-purple-300',
-      badgeTitle: 'Tra cứu giá, bảng giá NPP & tính giá Net',
+      badge: null,
+      matchIds: ['kdt-price-hub', 'price-lookup'],
     },
     {
       id: 'delivery-schedule',
-      label: 'Lịch giao & Shipper',
+      label: 'Lịch giao',
       icon: Truck,
       badge: null,
     },
     {
       id: 'revenue-report',
-      label: 'Báo cáo doanh thu',
+      label: 'Doanh thu',
       icon: TrendingUp,
       badge: null,
     },
     {
       id: 'debt-management',
-      label: 'Quản lý công nợ',
+      label: 'Công nợ',
       icon: CreditCard,
-      badge: unpaidDebtCount > 0 ? `${unpaidDebtCount} nợ` : null,
+      badge: unpaidDebtCount > 0 ? `${unpaidDebtCount}` : null,
       badgeBg: 'bg-amber-100 text-amber-800 border-amber-300',
-      badgeTitle: 'Đơn còn công nợ',
+      badgeTitle: `${unpaidDebtCount} đơn còn công nợ`,
     },
+  ];
+
+  const secondaryTabs = [
     {
       id: 'master-data',
       label: 'Danh mục & Hãng',
       icon: FolderTree,
-      badge: null,
+      desc: 'Quản lý ngành hàng và thương hiệu sản phẩm',
     },
     {
       id: 'bonus-report',
       label: 'Thưởng kích hoạt',
       icon: Award,
-      badge: null,
+      desc: 'Theo dõi tiền thưởng kích hoạt bảo hành',
     },
   ];
 
-  // Check scroll capability
-  const checkScroll = () => {
-    const el = scrollContainerRef.current;
-    if (el) {
-      const hasOverflow = el.scrollWidth > el.clientWidth;
-      setCanScrollLeft(el.scrollLeft > 10);
-      setCanScrollRight(hasOverflow && el.scrollLeft < el.scrollWidth - el.clientWidth - 10);
-    }
-  };
-
-  useEffect(() => {
-    checkScroll();
-    window.addEventListener('resize', checkScroll);
-    return () => window.removeEventListener('resize', checkScroll);
-  }, []);
-
-  const handleScroll = (direction: 'left' | 'right') => {
-    const el = scrollContainerRef.current;
-    if (el) {
-      const scrollAmount = direction === 'left' ? -260 : 260;
-      el.scrollBy({ left: scrollAmount, behavior: 'smooth' });
-      setTimeout(checkScroll, 300);
-    }
-  };
+  const isSecondaryActive = secondaryTabs.some((t) => t.id === activeTab);
 
   return (
     <nav className="hidden md:block bg-white border-b border-slate-200 shadow-xs sticky top-14 sm:top-16 z-20 no-print">
-      <div className="max-w-7xl mx-auto px-2 sm:px-4 lg:px-8 relative">
-        <div className="flex items-center relative">
-          {/* Scroll Left Button if overflow */}
-          {canScrollLeft && (
-            <button
-              type="button"
-              onClick={() => handleScroll('left')}
-              className="absolute left-0 z-10 h-9 w-9 -ml-1 rounded-full bg-white/95 border border-slate-300 shadow-md text-slate-700 flex items-center justify-center hover:bg-slate-100 transition-all cursor-pointer"
-              title="Cuộn sang trái"
-              aria-label="Cuộn sang trái"
-            >
-              <ChevronLeft className="w-5 h-5" />
-            </button>
-          )}
-
-          {/* Tab List */}
-          <div
-            ref={scrollContainerRef}
-            onScroll={checkScroll}
-            className="flex items-center space-x-1 sm:space-x-2 py-2 overflow-x-auto scroll-smooth w-full no-scrollbar"
-            style={{
-              scrollbarWidth: 'thin',
-              scrollbarColor: '#cbd5e1 transparent',
-            }}
-          >
-            {tabs.map((tab) => {
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 py-2">
+          <div className="flex flex-wrap items-center gap-1 lg:gap-1.5">
+            {primaryTabs.map((tab) => {
               const Icon = tab.icon;
-              const isActive = activeTab === tab.id;
+              const isActive = tab.matchIds
+                ? tab.matchIds.includes(activeTab)
+                : activeTab === tab.id;
 
               return (
                 <button
                   key={tab.id}
+                  type="button"
                   onClick={() => onSelectTab(tab.id)}
-                  className={`flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs xl:text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                  title={tab.badgeTitle || tab.label}
+                  className={`flex items-center space-x-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl text-xs xl:text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
                     tab.highlight && !isActive
-                      ? 'bg-blue-600 text-white shadow-md shadow-blue-500/20 hover:bg-blue-700'
+                      ? 'bg-blue-600 text-white shadow-sm shadow-blue-500/20 hover:bg-blue-700'
                       : isActive
-                      ? 'bg-blue-50 text-blue-700 border border-blue-200/80 shadow-xs'
+                      ? 'bg-blue-50 text-blue-700 border border-blue-200/90 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
                   }`}
                 >
@@ -196,7 +157,7 @@ export const Navigation: React.FC<NavigationProps> = ({
                   {tab.badge && (
                     <span
                       title={tab.badgeTitle}
-                      className={`ml-1 text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border shrink-0 ${
+                      className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded-full border shrink-0 ${
                         tab.badgeBg || 'bg-slate-100 text-slate-700 border-slate-300'
                       }`}
                     >
@@ -206,20 +167,58 @@ export const Navigation: React.FC<NavigationProps> = ({
                 </button>
               );
             })}
-          </div>
 
-          {/* Scroll Right Button if overflow */}
-          {canScrollRight && (
-            <button
-              type="button"
-              onClick={() => handleScroll('right')}
-              className="absolute right-0 z-10 h-9 w-9 -mr-1 rounded-full bg-white/95 border border-slate-300 shadow-md text-slate-700 flex items-center justify-center hover:bg-slate-100 transition-all cursor-pointer"
-              title="Cuộn sang phải"
-              aria-label="Cuộn sang phải"
-            >
-              <ChevronRight className="w-5 h-5" />
-            </button>
-          )}
+            {/* Compact Dropdown for Secondary Setup & Bonus Tabs */}
+            <div className="relative" ref={moreRef}>
+              <button
+                type="button"
+                onClick={() => setIsMoreOpen((prev) => !prev)}
+                className={`flex items-center space-x-1 px-2.5 xl:px-3 py-1.5 rounded-xl text-xs xl:text-sm font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                  isSecondaryActive
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200/90 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4 shrink-0" />
+                <span>Mở rộng</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${isMoreOpen ? 'rotate-180' : ''}`}
+                />
+              </button>
+
+              {isMoreOpen && (
+                <div className="absolute right-0 mt-1.5 w-64 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 z-40">
+                  {secondaryTabs.map((sub) => {
+                    const SubIcon = sub.icon;
+                    const active = activeTab === sub.id;
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectTab(sub.id);
+                          setIsMoreOpen(false);
+                        }}
+                        className={`w-full text-left px-3.5 py-2.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                          active ? 'bg-blue-50 text-blue-700' : 'hover:bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        <SubIcon
+                          className={`w-4 h-4 mt-0.5 shrink-0 ${
+                            active ? 'text-blue-600' : 'text-slate-500'
+                          }`}
+                        />
+                        <div>
+                          <div className="text-xs font-bold">{sub.label}</div>
+                          <div className="text-[10px] text-slate-500">{sub.desc}</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </nav>

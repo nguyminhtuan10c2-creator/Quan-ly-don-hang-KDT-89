@@ -19,7 +19,7 @@ import {
   X,
   Filter,
 } from 'lucide-react';
-import { PriceProduct, Supplier, SupplierQuotation } from '../../types';
+import { PriceProduct, Product, Supplier, SupplierQuotation } from '../../types';
 import {
   searchFastPriceHub,
   formatVNDCurrency,
@@ -31,6 +31,7 @@ interface PriceHubFastSearchProps {
   products: PriceProduct[];
   suppliers: Supplier[];
   quotations: SupplierQuotation[];
+  inventoryProducts?: Product[];
   onNavigateToComparison: (productId: string) => void;
   onNavigateToProductDetail: (productId: string) => void;
   onNavigateToNewQuote: (productId?: string) => void;
@@ -40,6 +41,7 @@ export const PriceHubFastSearch: React.FC<PriceHubFastSearchProps> = ({
   products,
   suppliers,
   quotations,
+  inventoryProducts = [],
   onNavigateToComparison,
   onNavigateToProductDetail,
   onNavigateToNewQuote,
@@ -82,11 +84,18 @@ export const PriceHubFastSearch: React.FC<PriceHubFastSearchProps> = ({
 
   // Fast search results
   const searchResults = useMemo(() => {
-    return searchFastPriceHub(query, products, quotations, suppliers, {
-      brand: selectedBrand !== 'all' ? selectedBrand : undefined,
-      category: selectedCategory !== 'all' ? selectedCategory : undefined,
-    });
-  }, [query, products, quotations, suppliers, selectedBrand, selectedCategory]);
+    return searchFastPriceHub(
+      query,
+      products,
+      quotations,
+      suppliers,
+      {
+        brand: selectedBrand !== 'all' ? selectedBrand : undefined,
+        category: selectedCategory !== 'all' ? selectedCategory : undefined,
+      },
+      inventoryProducts
+    );
+  }, [query, products, quotations, suppliers, selectedBrand, selectedCategory, inventoryProducts]);
 
   const openQuickCalculator = (res: typeof searchResults[0]) => {
     if (!res.bestSupplier || !res.bestQuote) return;
@@ -308,6 +317,23 @@ Vui lòng liên hệ KDT-89 để chốt đơn ngay!`;
                         {p.model && (
                           <span className="text-[10px] font-semibold bg-purple-50 text-purple-700 px-2 py-0.5 rounded">
                             Model: {p.model}
+                          </span>
+                        )}
+                        {res.linkedWarehouseProduct ? (
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded border ${
+                              res.linkedWarehouseProduct.stock > 0
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-amber-50 text-amber-700 border-amber-200'
+                            }`}
+                          >
+                            {res.linkedWarehouseProduct.stock > 0
+                              ? `Kho KDT: ${res.linkedWarehouseProduct.stock}`
+                              : 'Kho KDT: Hết'}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
+                            SP hỏi mới
                           </span>
                         )}
                       </div>

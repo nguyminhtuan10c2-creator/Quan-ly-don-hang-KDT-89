@@ -1,5 +1,6 @@
 import {
   PriceProduct,
+  Product,
   Supplier,
   SupplierQuotation,
   QuotationItem,
@@ -18,7 +19,11 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 
-import { renameDistributorAcrossApp } from './storageService';
+import {
+  renameDistributorAcrossApp,
+  getProducts as getWarehouseProducts,
+  syncQuoteSnapshotToWarehouseProduct,
+} from './storageService';
 
 // Storage Keys
 export const PRICE_HUB_KEYS = {
@@ -58,6 +63,28 @@ const deleteDocFromFirestore = (collectionName: string, id: string) => {
     });
   } catch (err) {
     console.warn(`Firestore delete error (${collectionName}/${id}):`, err);
+  }
+};
+
+const batchSyncDocsToFirestore = async (
+  collectionName: string,
+  records: Array<{ id: string } & Record<string, any>>
+) => {
+  const validRecords = records.filter((r) => isValidFirestoreDocId(r.id));
+  if (validRecords.length === 0) return;
+
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < validRecords.length; i += CHUNK_SIZE) {
+    const chunk = validRecords.slice(i, i + CHUNK_SIZE);
+    try {
+      const batch = writeBatch(db);
+      chunk.forEach((item) => {
+        batch.set(doc(db, collectionName, item.id), sanitizeForFirestore(item));
+      });
+      await batch.commit();
+    } catch (err) {
+      console.warn(`Firestore batch sync warning (${collectionName}):`, err);
+    }
   }
 };
 
@@ -1220,6 +1247,122 @@ export const linkPriceProductToInventory = (
   return true;
 };
 
+/**
+ * Tự động đồng bộ danh mục sản phẩm từ Kho hàng KDT sang Kho Báo Giá (PriceHub):
+ * - Sản phẩm có trong kho tự động xuất hiện bên Báo giá NPP để Sale chỉ việc chọn và cập nhật giá mới.
+ * - Không tạo trùng lặp nếu đã khớp ID kho, mã SKU/Model hoặc tên sản phẩm.
+ */
+export const syncInventoryToPriceHub = (inventoryProducts?: Product[]): PriceProduct[] => {
+  const warehouseList = inventoryProducts || getWarehouseProducts();
+  const existing = getPriceProducts();
+  if (!Array.isArray(warehouseList) || warehouseList.length === 0) {
+    return existing;
+  }
+
+  const nowStr = new Date().toISOString();
+  const updatedList = [...existing];
+  const changedDocs: PriceProduct[] = [];
+
+  const norm = (val?: string) => (val || '').trim().toLowerCase();
+
+  // Build quick lookup indexes
+  const byLinkedId = new Map<string, number>();
+  const bySku = new Map<string, number>();
+  const byName = new Map<string, number>();
+  const byDeterministicId = new Map<string, number>();
+
+  updatedList.forEach((pp, idx) => {
+    if (pp.linkedInventoryProductId) byLinkedId.set(pp.linkedInventoryProductId, idx);
+    byDeterministicId.set(pp.id, idx);
+    const m = norm(pp.model);
+    const lSku = norm(pp.linkedInventoryProductSku);
+    if (m) bySku.set(m, idx);
+    if (lSku) bySku.set(lSku, idx);
+    const n = norm(pp.name);
+    if (n) byName.set(n, idx);
+  });
+
+  for (const ip of warehouseList) {
+    if (!ip || !ip.id || !ip.name) continue;
+    const cleanInvId = String(ip.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 110);
+    const deterministicId = `inv-${cleanInvId}`;
+    const ipSkuNorm = norm(ip.sku);
+    const ipNameNorm = norm(ip.name);
+
+    let matchIdx = byLinkedId.get(ip.id);
+    if (matchIdx === undefined) matchIdx = byDeterministicId.get(deterministicId);
+    if (matchIdx === undefined && ipSkuNorm) matchIdx = bySku.get(ipSkuNorm);
+    if (matchIdx === undefined && ipNameNorm) matchIdx = byName.get(ipNameNorm);
+
+    if (matchIdx !== undefined) {
+      const currentPP = updatedList[matchIdx];
+      const needsLinkUpdate =
+        currentPP.linkedInventoryProductId !== ip.id ||
+        currentPP.linkedInventoryProductName !== ip.name ||
+        currentPP.linkedInventoryProductSku !== ip.sku ||
+        (currentPP.id === deterministicId &&
+          (currentPP.name !== ip.name ||
+            currentPP.brand !== (ip.brand || currentPP.brand) ||
+            currentPP.category !== (ip.category || currentPP.category)));
+
+      if (needsLinkUpdate) {
+        const patched = normalizePriceProduct({
+          ...currentPP,
+          name: currentPP.id === deterministicId ? ip.name : currentPP.name,
+          model: currentPP.model || ip.sku || '',
+          brand:
+            currentPP.id === deterministicId
+              ? ip.brand || currentPP.brand || 'Chính hãng'
+              : currentPP.brand || ip.brand || 'Chính hãng',
+          category:
+            currentPP.id === deterministicId
+              ? ip.category || currentPP.category || 'Điện máy'
+              : currentPP.category || ip.category || 'Điện máy',
+          linkedInventoryProductId: ip.id,
+          linkedInventoryProductName: ip.name,
+          linkedInventoryProductSku: ip.sku,
+          updatedAt: nowStr,
+        });
+        updatedList[matchIdx] = patched;
+        byLinkedId.set(ip.id, matchIdx);
+        changedDocs.push(patched);
+      }
+    } else {
+      const created = normalizePriceProduct({
+        id: deterministicId,
+        internalCode: (ip.sku || deterministicId).trim(),
+        code: (ip.sku || deterministicId).trim(),
+        name: ip.name.trim(),
+        model: (ip.sku || '').trim(),
+        brand: (ip.brand || 'Chính hãng').trim(),
+        category: (ip.category || 'Điện máy').trim(),
+        unit: 'Cái',
+        notes: ip.description || 'Đồng bộ tự động từ Kho hàng KDT-89',
+        createdBy: 'Kho KDT-89',
+        createdAt: ip.createdAt || nowStr,
+        updatedAt: nowStr,
+        linkedInventoryProductId: ip.id,
+        linkedInventoryProductName: ip.name,
+        linkedInventoryProductSku: ip.sku,
+      });
+      const newIndex = updatedList.length;
+      updatedList.push(created);
+      byLinkedId.set(ip.id, newIndex);
+      byDeterministicId.set(created.id, newIndex);
+      if (ipSkuNorm) bySku.set(ipSkuNorm, newIndex);
+      if (ipNameNorm) byName.set(ipNameNorm, newIndex);
+      changedDocs.push(created);
+    }
+  }
+
+  if (changedDocs.length > 0) {
+    savePriceProducts(updatedList);
+    batchSyncDocsToFirestore('priceProducts', changedDocs).catch(() => {});
+  }
+
+  return updatedList;
+};
+
 // ========================================================
 // 6. MODULE C – SUPPLIERS CRUD & METRICS
 // ========================================================
@@ -1407,12 +1550,57 @@ const safeDateISOString = (dateStr?: string): string => {
   return d.toISOString();
 };
 
+const syncQuotationItemsToWarehouse = (quote: SupplierQuotation) => {
+  try {
+    const priceProducts = getPriceProducts();
+    const warehouseProducts = getWarehouseProducts();
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+
+    (quote.items || []).forEach((item) => {
+      const pp = priceProducts.find((p) => p.id === item.productId);
+      let inventoryId = pp?.linkedInventoryProductId;
+
+      if (!inventoryId && pp) {
+        const matchedInv = warehouseProducts.find(
+          (wp) =>
+            (pp.model && norm(wp.sku) === norm(pp.model)) ||
+            (pp.internalCode && norm(wp.sku) === norm(pp.internalCode)) ||
+            (pp.name && norm(wp.name) === norm(pp.name))
+        );
+        if (matchedInv) {
+          inventoryId = matchedInv.id;
+        }
+      }
+
+      if (inventoryId) {
+        syncQuoteSnapshotToWarehouseProduct(inventoryId, {
+          distributorName: quote.supplierName,
+          quoteDate: quote.quoteDate,
+          quotedPrice: item.quotedPrice || 0,
+          minQuantity: item.minQuantity || 1,
+          giftDescription: item.giftDescription,
+          giftValue: item.giftValue || 0,
+          netCostPerUnit: item.netPrice ?? item.netPricePerUnit ?? item.quotedPrice ?? 0,
+          inStockAtDistributor: item.stockStatus !== 'out_of_stock',
+          contactPerson: quote.supplierContact,
+          note: item.notes || quote.notes,
+          updatedBy: quote.createdBy,
+          sourceQuotationId: `${quote.id}-${item.productId}`,
+        });
+      }
+    });
+  } catch (err) {
+    console.warn('Could not sync quotation back to warehouse inventory:', err);
+  }
+};
+
 export const saveQuotation = (
   quotationData: Omit<SupplierQuotation, 'id' | 'createdAt' | 'updatedAt' | 'quotationCode'> & {
     id?: string;
     quotationCode?: string;
   },
-  staffName: string = 'Nhân viên Sale'
+  staffName: string = 'Nhân viên Sale',
+  options?: { skipWarehouseSync?: boolean }
 ): SupplierQuotation => {
   const quotations = getQuotations();
   const nowStr = new Date().toISOString();
@@ -1491,6 +1679,10 @@ export const saveQuotation = (
         newValues: updated,
       });
 
+      if (!options?.skipWarehouseSync) {
+        syncQuotationItemsToWarehouse(updated);
+      }
+
       return updated;
     }
   }
@@ -1539,7 +1731,109 @@ export const saveQuotation = (
     newValues: newQuote,
   });
 
+  if (!options?.skipWarehouseSync) {
+    syncQuotationItemsToWarehouse(newQuote);
+  }
+
   return newQuote;
+};
+
+/**
+ * Ghi nhận báo giá được nhập từ Kho / Bảng giá Net (DistributorQuoteModal) sang Trung tâm Báo giá NPP
+ */
+export const recordWarehouseQuoteInPriceHub = (
+  product: Product,
+  quoteData: {
+    distributorName: string;
+    quoteDate: string;
+    quotedPrice: number;
+    minQuantity: number;
+    giftDescription?: string;
+    giftValue?: number;
+    inStockAtDistributor?: boolean;
+    contactPerson?: string;
+    note?: string;
+    updatedBy?: string;
+  }
+): SupplierQuotation => {
+  const cleanSupName = quoteData.distributorName.trim();
+  const suppliers = getSuppliers();
+  let supplier = suppliers.find(
+    (s) => s.name.trim().toLowerCase() === cleanSupName.toLowerCase()
+  );
+
+  if (!supplier) {
+    supplier = saveSupplier(
+      {
+        name: cleanSupName,
+        contactPerson: quoteData.contactPerson?.trim() || undefined,
+        productGroups: product.category ? [product.category] : [],
+        isActive: true,
+      },
+      quoteData.updatedBy || 'Sale KDT'
+    );
+  }
+
+  const syncedList = syncInventoryToPriceHub([product]);
+  const priceProd =
+    syncedList.find((p) => p.linkedInventoryProductId === product.id) ||
+    syncedList.find((p) => p.model && p.model.toLowerCase() === product.sku.toLowerCase());
+
+  const targetProductId =
+    priceProd?.id ||
+    savePriceProduct({
+      name: product.name,
+      model: product.sku,
+      brand: product.brand || 'Chính hãng',
+      category: product.category || 'Điện máy',
+      unit: 'Cái',
+      linkedInventoryProductId: product.id,
+      linkedInventoryProductName: product.name,
+      linkedInventoryProductSku: product.sku,
+    }).id;
+
+  const net = calculateNetPrice({
+    quotedPrice: quoteData.quotedPrice,
+    giftValue: quoteData.giftValue,
+    minQuantity: quoteData.minQuantity,
+  });
+
+  return saveQuotation(
+    {
+      supplierId: supplier.id,
+      supplierName: supplier.name,
+      supplierCode: supplier.code,
+      supplierContact: quoteData.contactPerson || supplier.contactPerson,
+      supplierPhone: supplier.phone,
+      quoteDate: (quoteData.quoteDate || new Date().toISOString()).slice(0, 10),
+      currency: 'VNĐ',
+      status: 'valid',
+      notes: quoteData.note || 'Cập nhật từ Bảng giá Kho & Net',
+      createdBy: quoteData.updatedBy || 'Sale KDT',
+      items: [
+        {
+          id: `qi-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+          quotationId: '',
+          productId: targetProductId,
+          productName: product.name,
+          productModel: product.sku,
+          unit: 'Cái',
+          quotedPrice: quoteData.quotedPrice,
+          giftDescription: quoteData.giftDescription,
+          giftValue: quoteData.giftValue,
+          minQuantity: Math.max(1, quoteData.minQuantity || 1),
+          netPricePerUnit: net,
+          netPrice: net,
+          totalEstimatedCost: net,
+          estimatedTotalCost: net,
+          stockStatus: quoteData.inStockAtDistributor !== false ? 'in_stock' : 'pre_order',
+          notes: quoteData.note,
+        },
+      ],
+    },
+    quoteData.updatedBy || 'Sale KDT',
+    { skipWarehouseSync: true }
+  );
 };
 
 // ========================================================
@@ -1679,11 +1973,13 @@ export const searchFastPriceHub = (
   productsList?: PriceProduct[],
   quotationsList?: SupplierQuotation[],
   suppliersList?: Supplier[],
-  filters?: { brand?: string; category?: string } | string
+  filters?: { brand?: string; category?: string } | string,
+  inventoryProductsList?: Product[]
 ): any[] => {
   const products = productsList || getPriceProducts();
   const quotations = quotationsList || getQuotations();
   const suppliers = suppliersList || getSuppliers();
+  const inventoryProducts = inventoryProductsList || getWarehouseProducts();
 
   let categoryFilter: string | undefined;
   let brandFilter: string | undefined;
@@ -1712,14 +2008,19 @@ export const searchFastPriceHub = (
   });
 
   const now = new Date();
+  const inventoryMap = new Map<string, Product>();
+  inventoryProducts.forEach((ip) => inventoryMap.set(ip.id, ip));
 
-  return matchedProducts.map((p) => {
+  const results = matchedProducts.map((p) => {
     interface MatchRecord {
       q: SupplierQuotation;
       item: QuotationItem;
       supplier: Supplier;
     }
     const matches: MatchRecord[] = [];
+    const linkedWarehouseProduct = p.linkedInventoryProductId
+      ? inventoryMap.get(p.linkedInventoryProductId)
+      : undefined;
 
     quotations.forEach((q) => {
       const sup = suppliers.find((s) => s.id === q.supplierId) || {
@@ -1756,11 +2057,7 @@ export const searchFastPriceHub = (
     const supplierSet = new Set<string>();
     matches.forEach((m) => supplierSet.add(m.q.supplierId));
 
-    const isStale = bestMatch
-      ? Math.floor((now.getTime() - new Date(bestMatch.q.quoteDate).getTime()) / (1000 * 60 * 60 * 24)) > 30
-      : false;
-
-    const bestQuoteObj = bestMatch
+    let bestQuoteObj = bestMatch
       ? {
           netPrice:
             bestMatch.item.netPrice !== undefined
@@ -1772,7 +2069,7 @@ export const searchFastPriceHub = (
         }
       : undefined;
 
-    const latestQuoteObj = latestMatch
+    let latestQuoteObj = latestMatch
       ? {
           netPrice:
             latestMatch.item.netPrice !== undefined
@@ -1784,21 +2081,64 @@ export const searchFastPriceHub = (
         }
       : undefined;
 
+    let bestSupplier = bestMatch ? bestMatch.supplier : undefined;
+
+    // Fallback to linked warehouse distributor quote if no PriceHub quotation rows exist yet
+    if (!bestQuoteObj && linkedWarehouseProduct && (linkedWarehouseProduct.distributorNetCost || linkedWarehouseProduct.distributorBasePrice)) {
+      const net = linkedWarehouseProduct.distributorNetCost || linkedWarehouseProduct.distributorBasePrice || 0;
+      const qDate = linkedWarehouseProduct.distributorQuoteDate || linkedWarehouseProduct.priceUpdatedAt || linkedWarehouseProduct.createdAt;
+      bestQuoteObj = {
+        netPrice: net,
+        quoteDate: qDate,
+        stockStatus: linkedWarehouseProduct.stock > 0 ? 'in_stock' : 'pre_order',
+        leadTimeDays: linkedWarehouseProduct.stock > 0 ? 0 : 2,
+      };
+      latestQuoteObj = bestQuoteObj;
+      if (linkedWarehouseProduct.distributorName) {
+        bestSupplier = {
+          id: 'warehouse-sup',
+          code: 'NPP-KHO',
+          name: linkedWarehouseProduct.distributorName,
+          isActive: true,
+          createdAt: qDate,
+          updatedAt: qDate,
+        };
+        supplierSet.add(linkedWarehouseProduct.distributorName);
+      }
+    }
+
+    const isStale = bestQuoteObj
+      ? Math.floor((now.getTime() - new Date(bestQuoteObj.quoteDate).getTime()) / (1000 * 60 * 60 * 24)) > 30
+      : false;
+
     return {
       product: p,
+      linkedWarehouseProduct,
       bestQuote: bestQuoteObj,
       latestQuote: latestQuoteObj,
-      bestSupplier: bestMatch ? bestMatch.supplier : undefined,
+      bestSupplier,
       isStale,
-      totalQuotesCount: matches.length,
+      totalQuotesCount: matches.length || (bestQuoteObj ? 1 : 0),
       suppliersCount: supplierSet.size,
       totalSuppliersCount: supplierSet.size,
       latestPrice: latestQuoteObj?.netPrice,
       lowestActivePrice: bestQuoteObj?.netPrice,
-      latestSupplierName: latestMatch?.q.supplierName,
-      latestQuoteDate: latestMatch?.q.quoteDate,
-      stockStatus: bestMatch?.item.stockStatus,
+      latestSupplierName: latestMatch?.q.supplierName || bestSupplier?.name,
+      latestQuoteDate: latestMatch?.q.quoteDate || bestQuoteObj?.quoteDate,
+      stockStatus: bestQuoteObj?.stockStatus,
     };
+  });
+
+  // Sort results so items with quotes and items in warehouse appear first cleanly
+  return results.sort((a, b) => {
+    const aHasQuote = a.bestQuote ? 1 : 0;
+    const bHasQuote = b.bestQuote ? 1 : 0;
+    if (aHasQuote !== bHasQuote) return bHasQuote - aHasQuote;
+    const aStock = a.linkedWarehouseProduct?.stock || 0;
+    const bStock = b.linkedWarehouseProduct?.stock || 0;
+    if (aStock > 0 && bStock <= 0) return -1;
+    if (bStock > 0 && aStock <= 0) return 1;
+    return a.product.name.localeCompare(b.product.name, 'vi');
   });
 };
 
@@ -2167,6 +2507,8 @@ export const updateSupplierQuotationWithAudit = (
     oldValues: old,
     newValues: updated,
   });
+
+  syncQuotationItemsToWarehouse(updated);
 
   return updated;
 };

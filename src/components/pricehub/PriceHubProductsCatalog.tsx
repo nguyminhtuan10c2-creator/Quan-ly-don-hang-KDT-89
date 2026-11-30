@@ -60,6 +60,7 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
   const [selectedBrand, setSelectedBrand] = useState('all');
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [filterLinked, setFilterLinked] = useState<'all' | 'linked' | 'unlinked'>('all');
+  const [filterQuoteStatus, setFilterQuoteStatus] = useState<'all' | 'quoted' | 'unquoted'>('all');
 
   // Modals
   const [isAddEditModalOpen, setIsAddEditModalOpen] = useState(false);
@@ -123,28 +124,47 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
 
   // Filtered Products
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
-      const q = searchTerm.toLowerCase().trim();
-      const prodCode = (p.code || p.internalCode || '').toLowerCase();
-      const prodSpec = (p.specification || p.specifications || '').toLowerCase();
-      const matchQuery =
-        !q ||
-        p.name.toLowerCase().includes(q) ||
-        prodCode.includes(q) ||
-        (p.model && p.model.toLowerCase().includes(q)) ||
-        (p.brand && p.brand.toLowerCase().includes(q)) ||
-        prodSpec.includes(q);
+    return products
+      .filter((p) => {
+        const q = searchTerm.toLowerCase().trim();
+        const prodCode = (p.code || p.internalCode || '').toLowerCase();
+        const prodSpec = (p.specification || p.specifications || '').toLowerCase();
+        const matchQuery =
+          !q ||
+          p.name.toLowerCase().includes(q) ||
+          prodCode.includes(q) ||
+          (p.model && p.model.toLowerCase().includes(q)) ||
+          (p.brand && p.brand.toLowerCase().includes(q)) ||
+          prodSpec.includes(q);
 
-      const matchBrand = selectedBrand === 'all' || p.brand === selectedBrand;
-      const matchCat = selectedCategory === 'all' || p.category === selectedCategory;
-      const matchLinked =
-        filterLinked === 'all' ||
-        (filterLinked === 'linked' && !!p.linkedInventoryProductId) ||
-        (filterLinked === 'unlinked' && !p.linkedInventoryProductId);
+        const matchBrand = selectedBrand === 'all' || p.brand === selectedBrand;
+        const matchCat = selectedCategory === 'all' || p.category === selectedCategory;
+        const matchLinked =
+          filterLinked === 'all' ||
+          (filterLinked === 'linked' && !!p.linkedInventoryProductId) ||
+          (filterLinked === 'unlinked' && !p.linkedInventoryProductId);
 
-      return matchQuery && matchBrand && matchCat && matchLinked;
-    });
-  }, [products, searchTerm, selectedBrand, selectedCategory, filterLinked]);
+        let matchQuote = true;
+        if (filterQuoteStatus !== 'all') {
+          const comparison = getProductPriceComparison(p.id, quotations, suppliers);
+          const linkedInv = p.linkedInventoryProductId
+            ? inventoryProducts.find((ip) => ip.id === p.linkedInventoryProductId)
+            : null;
+          const hasQuote =
+            Boolean(comparison.bestSupplierQuote) ||
+            Boolean(linkedInv && (linkedInv.distributorNetCost || linkedInv.distributorBasePrice));
+          matchQuote = filterQuoteStatus === 'quoted' ? hasQuote : !hasQuote;
+        }
+
+        return matchQuery && matchBrand && matchCat && matchLinked && matchQuote;
+      })
+      .sort((a, b) => {
+        const aLinked = a.linkedInventoryProductId ? 1 : 0;
+        const bLinked = b.linkedInventoryProductId ? 1 : 0;
+        if (aLinked !== bLinked) return bLinked - aLinked;
+        return a.name.localeCompare(b.name, 'vi');
+      });
+  }, [products, quotations, suppliers, inventoryProducts, searchTerm, selectedBrand, selectedCategory, filterLinked, filterQuoteStatus]);
 
   const handleOpenAdd = () => {
     setEditingProduct(null);
@@ -294,13 +314,13 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
         <div>
           <div className="inline-flex items-center gap-2 px-3 py-1 bg-blue-50 text-blue-700 rounded-full text-xs font-bold mb-2">
             <Package className="w-3.5 h-3.5" />
-            MODULE B: DANH MỤC SẢN PHẨM HỎI GIÁ ĐỘC LẬP
+            KHO BÁO GIÁ: SẢN PHẨM KHO & SP HỎI MỚI
           </div>
           <h2 className="text-xl md:text-2xl font-black text-slate-900 tracking-tight">
-            Quản Lý Danh Mục Sản Phẩm Hỏi Giá
+            Kho Báo Giá Sản Phẩm (Kho KDT + Hỏi Giá Mới)
           </h2>
           <p className="text-xs md:text-sm text-slate-500 mt-1 max-w-2xl">
-            Tập trung tất cả các sản phẩm đã từng đi khảo giá từ các nhà phân phối. Không bắt buộc phải có trong kho hàng, phục vụ tra giá dự án, đấu thầu và đơn hàng tiềm năng.
+            Sản phẩm đang có trong Kho KDT tự động hiển thị tại đây để Sale cập nhật và tra lại giá NPP. Chỉ tạo mới khi gặp mã hàng mới chưa từng có trong kho.
           </p>
         </div>
 
@@ -398,9 +418,19 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
               onChange={(e) => setFilterLinked(e.target.value as any)}
               className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
             >
-              <option value="all">Tất cả liên kết kho</option>
-              <option value="linked">Đã liên kết Kho KDT</option>
-              <option value="unlinked">Chưa liên kết kho (hỏi giá ngoài)</option>
+              <option value="all">Tất cả nguồn ({products.length})</option>
+              <option value="linked">Có ở Kho KDT</option>
+              <option value="unlinked">SP mới hỏi ngoài kho</option>
+            </select>
+
+            <select
+              value={filterQuoteStatus}
+              onChange={(e) => setFilterQuoteStatus(e.target.value as any)}
+              className="text-xs font-semibold bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-slate-700"
+            >
+              <option value="all">Tất cả trạng thái báo giá</option>
+              <option value="quoted">Đã có giá NPP</option>
+              <option value="unquoted">Chưa có báo giá NPP</option>
             </select>
           </div>
         </div>
@@ -481,6 +511,15 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                           <div className="font-black text-emerald-600 text-sm">
                             {formatVNDCurrency(best.item.netPrice ?? best.item.netPricePerUnit)}
                           </div>
+                        ) : linkedWarehouseItem && (linkedWarehouseItem.distributorNetCost || linkedWarehouseItem.costPrice) ? (
+                          <div>
+                            <div className="font-black text-indigo-700 text-sm">
+                              {formatVNDCurrency(linkedWarehouseItem.distributorNetCost || linkedWarehouseItem.costPrice || 0)}
+                            </div>
+                            <span className="text-[10px] text-slate-400">
+                              {linkedWarehouseItem.distributorNetCost ? 'Net kho hiện tại' : 'Giá vốn kho'}
+                            </span>
+                          </div>
                         ) : (
                           <span className="text-slate-400 italic text-[11px]">Chưa có giá</span>
                         )}
@@ -499,6 +538,20 @@ export const PriceHubProductsCatalog: React.FC<PriceHubProductsCatalogProps> = (
                             <span className="text-[10px] text-slate-400">
                               {formatDateTimeVI(best.quote.quoteDate)}
                             </span>
+                          </div>
+                        ) : linkedWarehouseItem?.distributorName ? (
+                          <div>
+                            <div className="font-bold text-slate-800 text-xs flex items-center gap-1">
+                              <Building2 className="w-3 h-3 text-indigo-600 shrink-0" />
+                              <span className="truncate max-w-[140px]" title={linkedWarehouseItem.distributorName}>
+                                {linkedWarehouseItem.distributorName}
+                              </span>
+                            </div>
+                            {linkedWarehouseItem.distributorQuoteDate && (
+                              <span className="text-[10px] text-slate-400">
+                                {formatDateTimeVI(linkedWarehouseItem.distributorQuoteDate)}
+                              </span>
+                            )}
                           </div>
                         ) : (
                           <span className="text-slate-400 italic text-[11px]">-</span>

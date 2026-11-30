@@ -213,18 +213,27 @@ export async function syncAllToFirebase(): Promise<{ success: boolean; count: nu
     // 3. Sync Products
     for (const p of products) {
       const cleanProduct = {
-        id: String(p.id),
-        name: String(p.name),
-        sku: String(p.sku),
-        stock: Number(p.stock || 0),
-        price: Number(p.price || 0),
-        costPrice: Number(p.costPrice || 0),
+        id: String(p.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+        name: String(p.name || 'Sản phẩm').trim().slice(0, 256) || 'Sản phẩm',
+        sku: String(p.sku || p.id || 'SKU').trim().slice(0, 64) || 'SKU',
+        stock: Math.max(0, Number(p.stock || 0)),
+        price: Math.max(0, Number(p.price || 0)),
+        costPrice: Math.max(0, Number(p.costPrice || 0)),
         category: String(p.category || 'Thiết bị gia dụng'),
         brand: String(p.brand || 'KDT-89'),
         isWarrantyEligible: Boolean(p.isWarrantyEligible),
         warrantyMonths: Number(p.warrantyMonths || 12),
         activationBonusAmount: Number(p.activationBonusAmount || 0),
         description: String(p.description || ''),
+        isOrderOnDemand: Boolean(p.isOrderOnDemand),
+        distributorName: String(p.distributorName || ''),
+        distributorQuoteDate: String(p.distributorQuoteDate || ''),
+        distributorBasePrice: Number(p.distributorBasePrice || 0),
+        distributorMinQuantity: Number(p.distributorMinQuantity || 1),
+        distributorGiftDesc: String(p.distributorGiftDesc || ''),
+        distributorGiftValue: Number(p.distributorGiftValue || 0),
+        distributorNetCost: Number(p.distributorNetCost || 0),
+        priceNote: String(p.priceNote || ''),
         createdAt: String(p.createdAt || new Date().toISOString()),
       };
 
@@ -545,18 +554,26 @@ export async function saveOrderToFirebase(order: Order): Promise<boolean> {
 export async function saveProductToFirebase(product: Product): Promise<boolean> {
   try {
     const cleanProduct = {
-      id: String(product.id),
-      name: String(product.name),
-      sku: String(product.sku),
-      stock: Number(product.stock || 0),
-      price: Number(product.price || 0),
-      costPrice: Number(product.costPrice || 0),
+      id: String(product.id).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+      name: String(product.name || 'Sản phẩm').trim().slice(0, 256) || 'Sản phẩm',
+      sku: String(product.sku || product.id || 'SKU').trim().slice(0, 64) || 'SKU',
+      stock: Math.max(0, Number(product.stock || 0)),
+      price: Math.max(0, Number(product.price || 0)),
+      costPrice: Math.max(0, Number(product.costPrice || 0)),
       category: String(product.category || 'Thiết bị gia dụng'),
       brand: String(product.brand || 'KDT-89'),
       isWarrantyEligible: Boolean(product.isWarrantyEligible),
       warrantyMonths: Number(product.warrantyMonths || 12),
       activationBonusAmount: Number(product.activationBonusAmount || 0),
       description: String(product.description || ''),
+      isOrderOnDemand: Boolean(product.isOrderOnDemand),
+      distributorName: String(product.distributorName || ''),
+      distributorQuoteDate: String(product.distributorQuoteDate || ''),
+      distributorBasePrice: Number(product.distributorBasePrice || 0),
+      distributorMinQuantity: Number(product.distributorMinQuantity || 1),
+      distributorGiftDesc: String(product.distributorGiftDesc || ''),
+      distributorGiftValue: Number(product.distributorGiftValue || 0),
+      distributorNetCost: Number(product.distributorNetCost || 0),
       createdAt: String(product.createdAt || new Date().toISOString()),
       priceUpdatedAt: String(product.priceUpdatedAt || new Date().toISOString()),
       priceUpdatedBy: String(product.priceUpdatedBy || ''),
@@ -613,7 +630,13 @@ export async function saveTripToFirebase(trip: DeliveryTrip): Promise<boolean> {
  */
 export async function deleteProductFromFirebase(productId: string): Promise<boolean> {
   try {
-    await deleteDoc(doc(db, 'products', productId));
+    const cleanId = String(productId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+    if (cleanId) {
+      await deleteDoc(doc(db, 'products', cleanId));
+    }
+    if (productId && productId !== cleanId && /^[a-zA-Z0-9_-]+$/.test(productId)) {
+      await deleteDoc(doc(db, 'products', productId));
+    }
     return true;
   } catch (err) {
     console.warn('Could not delete product from Firestore:', err);

@@ -69,38 +69,38 @@ export const Header: React.FC<HeaderProps> = ({
   return (
     <>
       <header className="bg-slate-900 text-white border-b border-slate-800 sticky top-0 z-30 no-print h-14 sm:h-16 shrink-0 overflow-x-hidden">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-full">
-          <div className="flex items-center justify-between h-full">
+        <div className="max-w-7xl mx-auto px-2 sm:px-6 lg:px-8 h-full">
+          <div className="flex items-center justify-between h-full gap-1.5">
             {/* Logo & Store Title + Back Button */}
-            <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
-              {/* Prominent Back Button on Mobile & Desktop */}
-              {(canGoBack || (activeTab && activeTab !== 'dashboard')) && onBack && (
+            <div className="flex items-center space-x-1.5 sm:space-x-3 min-w-0">
+              {/* Prominent Back Button (Hidden on Tổng quan / dashboard) */}
+              {activeTab && activeTab !== 'dashboard' && canGoBack && onBack && (
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onBack();
                   }}
-                  className="flex items-center space-x-1 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-indigo-500 active:scale-95 text-white font-extrabold text-xs px-2.5 py-1.5 rounded-xl shadow-md border border-blue-400/40 transition-all cursor-pointer shrink-0"
+                  className="flex items-center space-x-1 bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-indigo-500 active:scale-95 text-white font-extrabold text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-xl shadow-md border border-blue-400/40 transition-all cursor-pointer shrink-0"
                   title="Quay lại trang trước"
                   aria-label="Quay lại"
                 >
-                  <ChevronLeft className="w-4 h-4 stroke-[3]" />
-                  <span className="text-xs font-black">Quay lại</span>
+                  <ChevronLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[3]" />
+                  <span className="font-black">Quay lại</span>
                 </button>
               )}
 
-              <div className="flex items-center space-x-2 sm:space-x-3 cursor-pointer shrink-0" onClick={() => onNavigate('dashboard')}>
-                <div className="h-9 w-9 sm:h-10 sm:w-10 bg-white/10 p-1 rounded-xl border border-slate-700/60 shadow-lg flex items-center justify-center overflow-hidden shrink-0">
+              <div className="flex items-center space-x-1.5 sm:space-x-3 cursor-pointer min-w-0" onClick={() => onNavigate('dashboard')}>
+                <div className="h-8 w-8 sm:h-10 sm:w-10 bg-white/10 p-1 rounded-xl border border-slate-700/60 shadow-lg flex items-center justify-center overflow-hidden shrink-0">
                   <img
                     src="/assets/aistudio/logo_Cty_KDT-10_d91b9dae.png"
                     alt="KDT-89 Logo"
-                    className="h-7 w-7 sm:h-8 sm:w-8 object-contain"
+                    className="h-6 w-6 sm:h-8 sm:w-8 object-contain"
                   />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center space-x-1.5">
-                    <span className="font-extrabold text-sm sm:text-base lg:text-lg tracking-tight bg-gradient-to-r from-white via-slate-100 to-amber-200 bg-clip-text text-transparent truncate">
+                    <span className="font-extrabold text-xs sm:text-base lg:text-lg tracking-tight bg-gradient-to-r from-white via-slate-100 to-amber-200 bg-clip-text text-transparent truncate">
                       KDT-89 <span className="hidden sm:inline">Logistics</span>
                     </span>
                     <span className="hidden lg:inline bg-amber-500/20 text-amber-300 text-[10px] sm:text-xs px-2 py-0.5 rounded-full border border-amber-500/30 font-medium shrink-0">
@@ -116,17 +116,17 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
 
             {/* Quick Actions & Staff Profile */}
-            <div className="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0">
+            <div className="flex items-center space-x-1 sm:space-x-2 shrink-0">
               {/* Prominent Quick Price Hub Button */}
               <button
                 type="button"
                 onClick={() => onNavigate('kdt-price-hub')}
-                className="flex items-center space-x-1 sm:space-x-1.5 text-xs font-black text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-indigo-500 px-2 sm:px-3 py-1.5 rounded-xl shadow-md shadow-indigo-900/40 border border-indigo-400/30 transition-all hover:scale-105 active:scale-95 cursor-pointer shrink-0"
-                title="KDT Price Hub - Trung tâm dữ liệu báo giá & tra cứu giá nhà phân phối"
+                className="flex items-center space-x-1 sm:space-x-1.5 text-[11px] sm:text-xs font-black text-white bg-gradient-to-r from-blue-600 via-indigo-600 to-purple-600 hover:from-blue-500 hover:to-indigo-500 px-2 sm:px-3 py-1 sm:py-1.5 rounded-xl shadow-md shadow-indigo-900/40 border border-indigo-400/30 transition-all hover:scale-105 active:scale-95 cursor-pointer shrink-0"
+                title="Báo giá NPP & Tra cứu giá Net"
               >
-                <Calculator className="w-3.5 h-3.5 text-amber-300" />
-                <span className="font-black hidden xs:inline sm:inline">Báo giá NPP</span>
-                <span className="font-black xs:hidden sm:hidden">Báo giá</span>
+                <Calculator className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="font-black hidden sm:inline">Báo giá NPP</span>
+                <span className="font-black sm:hidden">Báo giá</span>
               </button>
 
               {/* PWA Install App Offline Button */}
@@ -138,17 +138,17 @@ export const Header: React.FC<HeaderProps> = ({
                 onClick={handleQuickCloudSync}
                 disabled={syncStatus.isSyncing}
                 title={`Đồng bộ cơ sở dữ liệu Firebase Cloud${syncStatus.lastSyncedAt ? ' - Lần cuối: ' + syncStatus.lastSyncedAt : ''}`}
-                className="flex items-center space-x-1 sm:space-x-1.5 text-xs font-bold text-amber-300 hover:text-white bg-amber-950/70 hover:bg-amber-900/90 px-2 sm:px-2.5 py-1.5 rounded-xl border border-amber-700/60 transition-colors shadow-xs shrink-0 cursor-pointer"
+                className="flex items-center space-x-1 sm:space-x-1.5 text-[11px] sm:text-xs font-bold text-amber-300 hover:text-white bg-amber-950/70 hover:bg-amber-900/90 px-1.5 sm:px-2.5 py-1 sm:py-1.5 rounded-xl border border-amber-700/60 transition-colors shadow-xs shrink-0 cursor-pointer"
               >
                 {syncStatus.isSyncing ? (
-                  <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
                 ) : (
-                  <Cloud className="w-3.5 h-3.5 text-amber-400" />
+                  <Cloud className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 )}
                 <span className="hidden sm:inline">
                   {syncMessage || (syncStatus.isSyncing ? 'Đang lưu...' : 'Cloud Firebase')}
                 </span>
-                <span className="sm:hidden text-[11px]">
+                <span className="sm:hidden text-[10px]">
                   {syncStatus.isSyncing ? '...' : 'Sync'}
                 </span>
                 <span className="w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-slate-900 shrink-0 animate-pulse" title="Đã kết nối Firebase" />

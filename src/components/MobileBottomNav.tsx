@@ -46,19 +46,11 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   const moreMenuItems = [
     {
       id: 'kdt-price-hub',
-      label: 'KDT Price Hub - Báo giá NPP',
-      desc: 'Tra cứu giá siêu tốc, so sánh NPP, Net price, chiết khấu quà & import file',
+      label: 'Báo giá NPP & Giá Net',
+      desc: 'Tra cứu nhanh, nhập báo giá NPP mới, check Kho báo giá & tính giá Net',
       icon: Coins,
-      badge: 'PRICE HUB',
-      badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
-    },
-    {
-      id: 'price-lookup',
-      label: 'Tra cứu giá & Báo giá NPP',
-      desc: 'Tra cứu giá, bảng giá NPP, trừ quà chiết khấu & tính giá Net',
-      icon: Calculator,
       badge: 'NPP & Net',
-      badgeColor: 'bg-purple-500/20 text-purple-300 border-purple-500/30',
+      badgeColor: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30',
     },
     {
       id: 'inventory',
@@ -187,9 +179,15 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
             onClick={() => setIsMoreMenuOpen(!isMoreMenuOpen)}
             className={`min-h-[48px] flex flex-col items-center justify-center transition-all ${
               isMoreMenuOpen ||
-              ['inventory', 'revenue-report', 'debt-management', 'master-data', 'bonus-report'].includes(
-                activeTab
-              )
+              [
+                'kdt-price-hub',
+                'price-lookup',
+                'inventory',
+                'revenue-report',
+                'debt-management',
+                'master-data',
+                'bonus-report',
+              ].includes(activeTab)
                 ? 'text-blue-400 font-extrabold scale-105'
                 : 'text-slate-400 hover:text-slate-200'
             }`}

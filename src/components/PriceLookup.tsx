@@ -42,9 +42,10 @@ import {
   getBrands,
   getStoreInfo,
   saveProduct,
+  deleteProduct,
   subscribeToStorage,
 } from '../services/storageService';
-import { getSuppliers, saveSupplier } from '../services/priceHubService';
+import { getSuppliers, saveSupplier, recordWarehouseQuoteInPriceHub } from '../services/priceHubService';
 import { DistributorQuoteModal } from './DistributorQuoteModal';
 
 interface PriceLookupProps {
@@ -52,6 +53,7 @@ interface PriceLookupProps {
   onNavigateToInventory?: () => void;
   onNavigateToCreateOrder?: (product?: Product) => void;
   onNavigateBack?: () => void;
+  embeddedMode?: boolean;
 }
 
 export const PriceLookup: React.FC<PriceLookupProps> = ({
@@ -59,6 +61,7 @@ export const PriceLookup: React.FC<PriceLookupProps> = ({
   onNavigateToInventory,
   onNavigateToCreateOrder,
   onNavigateBack,
+  embeddedMode = false,
 }) => {
   const [refreshTick, setRefreshTick] = React.useState(0);
 
@@ -108,6 +111,18 @@ export const PriceLookup: React.FC<PriceLookupProps> = ({
   const [newProductMinQty, setNewProductMinQty] = useState<number>(5);
   const [newProductGiftDesc, setNewProductGiftDesc] = useState('');
   const [newProductGiftVal, setNewProductGiftVal] = useState<number | ''>('');
+
+  // Edit & Delete Product directly from PriceLookup
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editSku, setEditSku] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editBrand, setEditBrand] = useState('');
+  const [editPrice, setEditPrice] = useState<number | ''>(0);
+  const [editCostPrice, setEditCostPrice] = useState<number | ''>(0);
+  const [editIsOnDemand, setEditIsOnDemand] = useState(false);
+  const [editNote, setEditNote] = useState('');
+  const [productToDelete, setProductToDelete] = useState<Product | null>(null);
 
   const getDaysAgo = (dateStr?: string): number => {
     if (!dateStr) return 999;
@@ -219,7 +234,7 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
       saveManagedDistributor(newProductNpp.trim());
     }
 
-    saveProduct({
+    const savedProduct = saveProduct({
       name: newProductName.trim(),
       sku,
       category: newProductCategory,
@@ -240,6 +255,23 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
       activationBonusAmount: 0,
       priceNote: `Hàng đi hỏi giá NPP ${newProductNpp}: Giá gốc ${formatVND(basePrice)} (Bậc ${minQty})${giftVal > 0 ? ` trừ quà => Net ${formatVND(netCost)}` : ''}`,
     });
+
+    if (newProductNpp.trim() && basePrice > 0) {
+      try {
+        recordWarehouseQuoteInPriceHub(savedProduct, {
+          distributorName: newProductNpp.trim(),
+          quoteDate: new Date().toISOString().slice(0, 10),
+          quotedPrice: basePrice,
+          minQuantity: minQty,
+          giftDescription: newProductGiftDesc.trim() || undefined,
+          giftValue: giftVal > 0 ? giftVal : undefined,
+          inStockAtDistributor: true,
+          note: 'Thêm nhanh hàng đi hỏi giá',
+        });
+      } catch (err) {
+        console.warn('Could not sync on-demand product to Price Hub:', err);
+      }
+    }
 
     setIsAddQuickOnDemandOpen(false);
     setNewProductName('');
@@ -302,6 +334,66 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
     setTimeout(() => setToastMessage(null), 3000);
   };
 
+  // Handler: Open Edit Product Modal
+  const handleOpenEditProduct = (product: Product) => {
+    setErrorBanner(null);
+    setEditingProduct(product);
+    setEditName(product.name || '');
+    setEditSku(product.sku || '');
+    setEditCategory(product.category || allCategories[0]?.name || 'Gia dụng');
+    setEditBrand(product.brand || allBrands[0]?.name || 'Khác');
+    setEditPrice(product.price ?? 0);
+    setEditCostPrice(product.distributorNetCost ?? product.costPrice ?? 0);
+    setEditIsOnDemand(Boolean(product.isOrderOnDemand));
+    setEditNote(product.priceNote || '');
+  };
+
+  // Handler: Save Edited Product
+  const handleSaveEditProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+    const trimmedName = editName.trim();
+    if (!trimmedName) {
+      setErrorBanner('Vui lòng nhập tên sản phẩm!');
+      return;
+    }
+
+    const parsedPrice = Math.max(0, Number(editPrice) || 0);
+    const parsedCost = Math.max(0, Number(editCostPrice) || 0);
+
+    saveProduct({
+      ...editingProduct,
+      name: trimmedName,
+      sku: editSku.trim().toUpperCase() || editingProduct.sku || `SP-${Date.now().toString().slice(-4)}`,
+      category: editCategory.trim() || editingProduct.category || 'Gia dụng',
+      brand: editBrand.trim() || editingProduct.brand || 'Khác',
+      price: parsedPrice,
+      costPrice: parsedCost,
+      distributorNetCost: editingProduct.distributorNetCost !== undefined ? parsedCost : editingProduct.distributorNetCost,
+      isOrderOnDemand: editIsOnDemand,
+      priceNote: editNote.trim(),
+    });
+
+    setEditingProduct(null);
+    setRefreshTick((t) => t + 1);
+    setToastMessage(`Đã cập nhật thông tin "${trimmedName}"!`);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
+
+  // Handler: Confirm Delete Product
+  const handleConfirmDeleteProduct = () => {
+    if (!productToDelete) return;
+    const deletedName = productToDelete.name;
+    deleteProduct(productToDelete.id);
+    if (activeCalculatorProductId === productToDelete.id) {
+      setActiveCalculatorProductId(null);
+    }
+    setProductToDelete(null);
+    setRefreshTick((t) => t + 1);
+    setToastMessage(`Đã xóa sản phẩm "${deletedName}" khỏi hệ thống.`);
+    setTimeout(() => setToastMessage(null), 3500);
+  };
+
   return (
     <div className="space-y-5 animate-in fade-in duration-150">
       {/* Top Banner & Header */}
@@ -323,7 +415,7 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {onNavigateBack && (
+            {onNavigateBack && !embeddedMode && (
               <button
                 type="button"
                 onClick={onNavigateBack}
@@ -603,21 +695,44 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
                       </div>
                     </div>
 
-                    {product.isOrderOnDemand ? (
-                      <span className="shrink-0 bg-purple-100 text-purple-800 border border-purple-200 font-bold px-2 py-0.5 rounded text-[10px]">
-                        Đi hỏi giá
-                      </span>
-                    ) : (
-                      <span
-                        className={`shrink-0 font-bold px-2 py-0.5 rounded text-[10px] border ${
-                          product.stock > 0
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                            : 'bg-rose-50 text-rose-800 border-rose-200'
-                        }`}
-                      >
-                        {product.stock > 0 ? `Kho: ${product.stock}` : 'Hết kho'}
-                      </span>
-                    )}
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      {product.isOrderOnDemand ? (
+                        <span className="shrink-0 bg-purple-100 text-purple-800 border border-purple-200 font-bold px-2 py-0.5 rounded text-[10px]">
+                          Đi hỏi giá
+                        </span>
+                      ) : (
+                        <span
+                          className={`shrink-0 font-bold px-2 py-0.5 rounded text-[10px] border ${
+                            product.stock > 0
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-rose-50 text-rose-800 border-rose-200'
+                          }`}
+                        >
+                          {product.stock > 0 ? `Kho: ${product.stock}` : 'Hết kho'}
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditProduct(product)}
+                          title="Sửa tên, mã SKU, hãng, giá sản phẩm"
+                          aria-label={`Sửa ${product.name}`}
+                          className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-600 hover:text-blue-700 transition-colors cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setProductToDelete(product)}
+                          title="Xóa sản phẩm này"
+                          aria-label={`Xóa ${product.name}`}
+                          className="p-1.5 rounded-lg bg-slate-100 hover:bg-rose-100 text-slate-500 hover:text-rose-700 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Distributor Quote Highlight Box */}
@@ -1124,6 +1239,188 @@ Hotline / Zalo: ${storeInfo.phone || '0903881223'} - ${storeInfo.address || 'die
                   Đóng
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: EDIT PRODUCT DETAILS */}
+      {editingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-150">
+            <div className="bg-gradient-to-r from-blue-900 to-indigo-950 text-white px-5 py-4 flex items-center justify-between border-b border-blue-800">
+              <div className="flex items-center space-x-2">
+                <Edit2 className="w-5 h-5 text-amber-300" />
+                <h3 className="font-extrabold text-sm sm:text-base">Chỉnh sửa thông tin sản phẩm</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingProduct(null)}
+                className="text-blue-200 hover:text-white p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEditProduct} className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Tên sản phẩm *</label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  placeholder="VD: Máy lạnh Daikin Inverter 1 HP FTKZ25VVMV"
+                  className="w-full text-xs px-3.5 py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 font-semibold"
+                  autoFocus
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Mã SKU / Model</label>
+                  <input
+                    type="text"
+                    value={editSku}
+                    onChange={(e) => setEditSku(e.target.value)}
+                    className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl uppercase font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Ngành hàng</label>
+                  <select
+                    value={editCategory}
+                    onChange={(e) => setEditCategory(e.target.value)}
+                    className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl font-bold bg-white text-slate-800"
+                  >
+                    {!allCategories.some((c) => c.name === editCategory) && editCategory && (
+                      <option value={editCategory}>{editCategory}</option>
+                    )}
+                    {allCategories.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Hãng sản xuất</label>
+                  <select
+                    value={editBrand}
+                    onChange={(e) => setEditBrand(e.target.value)}
+                    className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl font-bold bg-white text-indigo-900"
+                  >
+                    {!allBrands.some((b) => b.name === editBrand) && editBrand && (
+                      <option value={editBrand}>{editBrand}</option>
+                    )}
+                    {allBrands.map((b) => (
+                      <option key={b.id} value={b.name}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Giá niêm yết bán lẻ (VNĐ)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1000"
+                    value={editPrice}
+                    onChange={(e) => setEditPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl font-bold text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Giá nhập / Net NPP (VNĐ)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1000"
+                    value={editCostPrice}
+                    onChange={(e) => setEditCostPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                    className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl font-bold text-purple-900"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center space-x-2 bg-purple-50 border border-purple-200 rounded-xl px-3 py-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editIsOnDemand}
+                  onChange={(e) => setEditIsOnDemand(e.target.checked)}
+                  className="rounded border-purple-300 text-purple-600 focus:ring-purple-500"
+                />
+                <span className="font-bold text-purple-900">Đánh dấu là hàng đi hỏi giá / đặt theo đơn</span>
+              </label>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Ghi chú giá / mô tả</label>
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="Ghi chú thêm nếu cần..."
+                  className="w-full text-xs px-3 py-2 border border-slate-300 rounded-xl"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 text-xs font-bold bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-xs cursor-pointer"
+                >
+                  Lưu thay đổi
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIRM DELETE PRODUCT */}
+      {productToDelete && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-sm w-full p-5 space-y-4 animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-start space-x-3">
+              <div className="p-2 rounded-xl bg-rose-100 text-rose-600 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-black text-slate-900">Xóa sản phẩm này?</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Bạn có chắc chắn muốn xóa <strong>{productToDelete.name}</strong> ({productToDelete.sku}) khỏi kho và bảng tra giá không?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setProductToDelete(null)}
+                className="px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteProduct}
+                className="px-4 py-2 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-xl cursor-pointer"
+              >
+                Xóa sản phẩm
+              </button>
             </div>
           </div>
         </div>
